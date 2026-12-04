@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The Farlight Atlas — a space exploration game</title>
+<link rel="stylesheet" href="src/style.css">
+</head>
+<body>
+<div id="stage">
+  <canvas id="game" width="1280" height="800"></canvas>
+
+  <div id="hud-top">
+    <span class="title">THE FARLIGHT ATLAS</span>
+    <span class="gauge">FUEL <span class="bar"><span id="fuel-fill" class="fill" style="width:100%"></span></span><span id="fuel-text">100 / 100</span></span>
+    <span class="gauge readout">TIME <b id="time-text">T-06:00</b></span>
+    <span class="gauge readout">SALVAGE <b id="salvage-text">0 ⬡</b></span>
+    <span class="gauge readout">DATA <b id="data-text">0 / 0</b></span>
+    <span class="gauge readout">SURVEY <b id="survey-text">0%</b></span>
+    <span class="gauge readout">SPEED <b id="speed-text">0 u/s</b></span>
+  </div>
+  <div id="survey-line">Fly inside a planet's dashed orbit ring to survey it.</div>
+
+  <div id="hint">WASD / arrows — thrust<br>Click starfield — set course<br>E — scan for hidden caches<br>Space — brake<br>Dock at Meridian Gate to refuel</div>
+
+  <div id="log-panel">
+    <h2>SHIP'S LOG — SS WREN</h2>
+    <div id="log"></div>
+  </div>
+
+  <canvas id="minimap" width="220" height="145"></canvas>
+
+  <div id="controls">
+    <button id="scan-btn" type="button">SCAN&nbsp;&nbsp;[E]</button>
+    <button id="mute-btn" type="button">SOUND: ON</button>
+  </div>
+
+  <div id="title-screen" class="screen">
+    <h1>THE FARLIGHT ATLAS</h1>
+    <h2>CHART THE VERIDIA REACH</h2>
+    <p>You fly the survey skiff <b>Wren</b>, one sol to chart nine worlds and
+    whatever hides between them. Fuel is finite and the clock is running:
+    every burn is a decision, every drift is free. Scan the dark for fuel
+    caches, hold a planet's orbit ring to survey it, and follow what your
+    discoveries point at — the far ring pays for the trip out.</p>
+    <p class="keys"><b>WASD / arrows</b> thrust &nbsp;·&nbsp; <b>click</b> set course &nbsp;·&nbsp;
+    <b>E</b> scan &nbsp;·&nbsp; <b>Space</b> brake &nbsp;·&nbsp; <b>R</b> restart</p>
+    <button id="launch-btn" type="button">LAUNCH THE WREN</button>
+  </div>
+
+  <div id="won-screen" class="screen hidden">
+    <h1>ATLAS COMPLETE</h1>
+    <h2>EVERY PLACE IN THE REACH, CHARTED</h2>
+    <p>Haven's Echo turns green below you, and the atlas closes with your
+    name on its first page. Meridian Gate is already singing about it.</p>
+    <p class="stats" id="won-stats"></p>
+    <button id="again-btn" type="button">FLY AGAIN&nbsp;&nbsp;[R]</button>
+  </div>
+
+  <div id="lost-screen" class="screen hidden">
+    <h1>THE REACH KEEPS ITS SECRETS</h1>
+    <h2>MISSION ENDED</h2>
+    <p class="reason" id="lost-reason"></p>
+    <p class="stats" id="lost-stats"></p>
+    <button id="retry-btn" type="button">FLY AGAIN&nbsp;&nbsp;[R]</button>
+  </div>
+</div>
+<script type="module" src="src/main.js"></script>
+</body>
+</html>

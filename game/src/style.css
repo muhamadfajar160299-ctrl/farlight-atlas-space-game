@@ -1,0 +1,239 @@
+/* style.css — the Wren's cockpit: deep-space panels, amber accents and a
+   log that reads like a ship's journal. Layout only; all behaviour lives
+   in the scripts. */
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  padding: 0;
+  background: #020617;
+  color: #e2e8f0;
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  overflow: hidden;
+}
+
+#stage {
+  position: relative;
+  width: 1280px;
+  height: 800px;
+  margin: 0 auto;
+}
+
+#game {
+  display: block;
+  width: 1280px;
+  height: 800px;
+  background: #05070f;
+  cursor: crosshair;
+}
+
+/* Top instrument bar: fuel, time, salvage, data, survey, speed. */
+#hud-top {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  padding: 10px 14px;
+  background: linear-gradient(180deg, rgba(2, 6, 23, 0.88), rgba(2, 6, 23, 0.55) 80%, transparent);
+  pointer-events: none;
+  z-index: 3;
+}
+
+#hud-top .title {
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  font-size: 15px;
+  color: #fde68a;
+  margin-right: 6px;
+  white-space: nowrap;
+}
+
+.gauge {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  white-space: nowrap;
+}
+
+.gauge .bar {
+  width: 110px;
+  height: 10px;
+  background: rgba(148, 163, 184, 0.25);
+  border: 1px solid rgba(148, 163, 184, 0.5);
+  border-radius: 5px;
+  overflow: hidden;
+}
+
+.gauge .fill {
+  height: 100%;
+  background: linear-gradient(90deg, #0ea5e9, #6ee7b7);
+  transition: width 0.2s linear;
+}
+
+.gauge .fill.low { background: linear-gradient(90deg, #ef4444, #f59e0b); }
+
+.readout b { color: #fde68a; }
+.readout .danger { color: #f87171; }
+
+#survey-line {
+  position: absolute;
+  top: 52px;
+  left: 14px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #a5f3fc;
+  text-shadow: 0 1px 4px #000;
+  z-index: 3;
+  pointer-events: none;
+}
+
+/* Ship's log, bottom left. */
+#log-panel {
+  position: absolute;
+  left: 14px;
+  bottom: 14px;
+  width: 460px;
+  background: rgba(2, 6, 23, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  border-radius: 8px;
+  padding: 8px 10px;
+  z-index: 3;
+  pointer-events: none;
+}
+
+#log-panel h2 {
+  margin: 0 0 4px;
+  font-size: 11px;
+  letter-spacing: 0.18em;
+  color: #94a3b8;
+}
+
+#log { font-size: 12.5px; line-height: 1.45; }
+.log-line { margin: 1px 0; }
+.log-line .stamp { color: #64748b; margin-right: 6px; }
+.log-line.scan { color: #7dd3fc; }
+.log-line.find { color: #6ee7b7; }
+.log-line.warn { color: #fca5a5; font-weight: 700; }
+
+/* Minimap, bottom right. */
+#minimap {
+  position: absolute;
+  right: 14px;
+  bottom: 14px;
+  width: 220px;
+  height: 145px;
+  border: 1px solid rgba(148, 163, 184, 0.4);
+  border-radius: 8px;
+  z-index: 3;
+}
+
+/* Controls, bottom centre. */
+#controls {
+  position: absolute;
+  left: 50%;
+  bottom: 14px;
+  transform: translateX(-50%);
+  display: flex;
+  gap: 8px;
+  z-index: 4;
+}
+
+button {
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: #e2e8f0;
+  background: rgba(15, 23, 42, 0.85);
+  border: 1px solid rgba(148, 163, 184, 0.55);
+  border-radius: 6px;
+  padding: 8px 12px;
+  cursor: pointer;
+}
+
+button:hover:not(:disabled) { background: rgba(30, 41, 59, 0.95); border-color: #fde68a; }
+button:disabled { opacity: 0.45; cursor: default; }
+
+#scan-btn { border-color: #38bdf8; color: #bae6fd; }
+
+#hint {
+  position: absolute;
+  right: 14px;
+  top: 52px;
+  width: 210px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: #94a3b8;
+  background: rgba(2, 6, 23, 0.6);
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  border-radius: 8px;
+  padding: 8px 10px;
+  z-index: 3;
+  pointer-events: none;
+}
+
+/* Full-screen screens: title, won, lost. */
+.screen {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  background: radial-gradient(ellipse at 50% 40%, rgba(14, 165, 233, 0.16), rgba(2, 6, 23, 0.88) 70%);
+  z-index: 5;
+  padding: 40px;
+}
+
+.screen.hidden { display: none; }
+
+.screen h1 {
+  margin: 0;
+  font-size: 54px;
+  letter-spacing: 0.12em;
+  color: #fde68a;
+  text-shadow: 0 0 30px rgba(253, 230, 138, 0.35);
+}
+
+.screen h2 {
+  margin: 6px 0 18px;
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: 0.3em;
+  color: #7dd3fc;
+}
+
+.screen p {
+  max-width: 560px;
+  font-size: 15px;
+  line-height: 1.65;
+  color: #cbd5e1;
+  margin: 8px 0;
+}
+
+.screen .keys {
+  font-size: 13px;
+  color: #94a3b8;
+  line-height: 1.8;
+}
+
+.screen .keys b { color: #e2e8f0; }
+
+.screen button {
+  margin-top: 22px;
+  font-size: 16px;
+  padding: 12px 28px;
+  border-color: #fde68a;
+  color: #fde68a;
+}
+
+.screen .stats { font-size: 16px; color: #6ee7b7; font-weight: 700; }
+.screen .reason { color: #fca5a5; }
