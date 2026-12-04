@@ -28,17 +28,32 @@ export function stepShip(ship, keys, dt) {
   if (keys.left) ax -= 1;
   if (keys.right) ax += 1;
 
-  // A mouse waypoint steers on its own, weaker than a held key, so the
-  // player can plot a route and watch the drift do the work.
+  // A mouse waypoint steers on its own, so the player can plot a route
+  // and watch the drift do the work. The autopilot also brakes: it used
+  // to arrive at full speed and blow straight through the orbit ring it
+  // was meant to survey, so a waypoint only counts as reached once the
+  // skiff has actually slowed down on top of it.
+  let autoBrake = false;
   if (ship.waypoint && ax === 0 && ay === 0) {
     const dx = ship.waypoint.x - ship.x;
     const dy = ship.waypoint.y - ship.y;
     const dist = Math.hypot(dx, dy);
-    if (dist < 30) {
+    const speed = Math.hypot(ship.vx, ship.vy);
+    if (dist < 30 && speed < 40) {
       ship.waypoint = null;
+    } else if (dist > 1) {
+      // Approach speed limit: the closer the waypoint, the slower the
+      // skiff is allowed to be. Faster than that, brake instead of
+      // thrusting, so it arrives and holds still instead of overshooting.
+      const targetSpeed = Math.min(SHIP.maxSpeed, dist);
+      if (speed > targetSpeed) {
+        autoBrake = true;
+      } else {
+        ax = dx / dist;
+        ay = dy / dist;
+      }
     } else {
-      ax = (dx / dist) * 0.55;
-      ay = (dy / dist) * 0.55;
+      autoBrake = true;
     }
   }
 
@@ -56,7 +71,7 @@ export function stepShip(ship, keys, dt) {
     ship.fuel = Math.max(0, ship.fuel - burned);
   }
 
-  if (keys.brake && ship.fuel > 0) {
+  if ((keys.brake || autoBrake) && ship.fuel > 0) {
     const speed = Math.hypot(ship.vx, ship.vy);
     if (speed > 5) {
       const cut = Math.min(speed, 320 * dt);
