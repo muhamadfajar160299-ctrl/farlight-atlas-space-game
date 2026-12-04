@@ -10,7 +10,7 @@ import { makeScanState, fireScan, stepScan, applyDiscovery } from "./scan.js";
 import { makeLog, recentLog, formatClock } from "./log.js";
 import { makeAudio, playScan, playDiscovery, playWarning, playClick, toggleMute } from "./audio.js";
 import { makeInput, attachInput, readKeys } from "./input.js";
-import { makeStarfield, makeParticles, spawnThrust, stepParticles, render, cameraFor } from "./render.js";
+import { makeStarfield, makeParticles, spawnThrust, stepParticles, render, screenToWorld } from "./render.js";
 import { drawMinimap } from "./minimap.js";
 import { applyShotPreset } from "./demo.js";
 
@@ -41,9 +41,10 @@ state.ship = makeShip(420, 620);
 state.log.timeLeft = MISSION_SECONDS;
 
 attachInput(state.input, canvas, (px, py) => {
-  const cam = cameraFor(state.ship);
+  // A click is a ray into the 3D scene: it meets the chart plane at the
+  // course point, or nowhere when the player clicks sky.
   const scale = canvas.width / canvas.getBoundingClientRect().width;
-  return { x: cam.x + px * scale, y: cam.y + py * scale };
+  return screenToWorld(px * scale, py * scale, state.ship);
 });
 
 function startGame() {

@@ -11,12 +11,18 @@ export function applyShotPreset(state, name) {
   const { world, ship, scan, log, audio } = state;
   audio.muted = true;
   if (name === "start") {
+    // The title frame looks out from open water north of Tideglass, so
+    // the frame is clean stars and nebula behind the title, with no
+    // station ring or label soup under the button.
+    ship.x = 1500;
+    ship.y = 2100;
+    ship.angle = -Math.PI / 2;
     state.phase = "title";
     return true;
   }
   if (name === "orbit") {
-    const site = world.sites.find((s) => s.id === "choir-of-ice");
-    placeShipNear(ship, site, 0.6);
+    const site = world.sites.find((s) => s.id === "verdant-kite");
+    placeShipNear(ship, site, 0.6, Math.PI * 0.25);
     scan.surveyTarget = site;
     scan.surveyProgress = SURVEY_SECONDS * 0.55;
     state.phase = "playing";
@@ -27,19 +33,23 @@ export function applyShotPreset(state, name) {
     state.data = 39;
     log.add("Cinderfall charted. A lava world still cooling.", "find");
     log.add("Tideglass charted. Something glows beneath the ice.", "find");
-    log.add("Scan contact: Choir of Ice — planet at bearing NE.", "scan");
-    log.add("Surveying Choir of Ice — hold the orbit ring.", "info");
+    log.add("Scan contact: Verdant Kite — planet at bearing SE.", "scan");
+    log.add("Surveying Verdant Kite — hold the orbit ring.", "info");
     return true;
   }
   if (name === "peak") {
+    // The cover frame: the Wren tight on the ringed ice giant, a scan
+    // ping still expanding, the survey nearly done, the log full of
+    // finds. The beacon's hymn has already marked Haven's Echo, so the
+    // far ring waits on the chart too.
+    const giant = world.sites.find((s) => s.id === "choir-of-ice");
     const beacon = world.sites.find((s) => s.id === "farlight-beacon");
-    const maw = world.sites.find((s) => s.id === "the-maw");
     const haven = world.sites.find((s) => s.id === "havens-echo");
     haven.hidden = false;
-    placeShipNear(ship, beacon, 0.5);
-    ship.angle = Math.atan2(maw.y - ship.y, maw.x - ship.x);
+    beacon.found = true;
+    placeShipNear(ship, giant, 0.5, Math.PI * 0.75);
     scan.pings.push({ x: ship.x, y: ship.y, age: 0.55, maxAge: 1.4 });
-    scan.surveyTarget = beacon;
+    scan.surveyTarget = giant;
     scan.surveyProgress = SURVEY_SECONDS * 0.8;
     state.phase = "playing";
     state.timeLeft = 252;
@@ -52,7 +62,7 @@ export function applyShotPreset(state, name) {
     log.add("The Pale charted. The ruins point at a signal.", "find");
     log.add("Scan contact: Farlight Beacon — beacon at bearing E.", "scan");
     log.add("Farlight Beacon's hymn carries a course — Haven's Echo, marked on the map.", "find");
-    log.add("Surveying Farlight Beacon — hold the orbit ring.", "info");
+    log.add("Surveying Choir of Ice — hold the orbit ring.", "info");
     return true;
   }
   if (name === "complete") {
@@ -60,6 +70,10 @@ export function applyShotPreset(state, name) {
       if (s.id !== "meridian-gate") s.found = true;
       s.hidden = false;
     }
+    // Park the Wren off Haven's Echo so the won screen looks down on
+    // the earthlike world the whole voyage was for.
+    const haven = world.sites.find((s) => s.id === "havens-echo");
+    placeShipNear(ship, haven, 0.7, Math.PI * 0.6);
     state.phase = "won";
     state.timeLeft = 96;
     log.timeLeft = state.timeLeft;
@@ -73,14 +87,14 @@ export function applyShotPreset(state, name) {
   return false;
 }
 
-function placeShipNear(ship, site, fraction) {
+function placeShipNear(ship, site, fraction, angle) {
   // Park the ship inside the site's orbit ring, off to one side, drifting
   // gently toward it so the frame shows motion, not a still life.
-  const angle = Math.PI * 0.75;
+  const a = angle === undefined ? Math.PI * 0.75 : angle;
   const dist = site.radius + 110 * fraction;
-  ship.x = site.x + Math.cos(angle) * dist;
-  ship.y = site.y + Math.sin(angle) * dist;
-  ship.vx = -Math.cos(angle) * 26;
-  ship.vy = -Math.sin(angle) * 26;
+  ship.x = site.x + Math.cos(a) * dist;
+  ship.y = site.y + Math.sin(a) * dist;
+  ship.vx = -Math.cos(a) * 26;
+  ship.vy = -Math.sin(a) * 26;
   ship.angle = Math.atan2(site.y - ship.y, site.x - ship.x);
 }
