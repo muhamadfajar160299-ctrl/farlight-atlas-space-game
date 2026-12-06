@@ -1,859 +1,502 @@
-// render.js — a small custom 3D engine on the 2D canvas: the Veridia Reach
-// as a real volume of space. The game still lives on the flat chart
-// (x, y in world.js), but the camera flies behind the Wren and looks
-// forward, so planets are shaded spheres with a day/night terminator and
-// an atmosphere, the ringed giant wears a tilted ring, the Maw has an
-// accretion disc, and the ship is a solid skiff with a thrust flame.
-// No libraries: a few hundred lines of projection math on canvas 2d.
-// The HUD, the log and the minimap stay DOM, untouched.
+// Farlight Atlas v2 — light 3D rendering on a 2D canvas: a perspective
+// chase camera (fixed north-up tilt), shaded spheres, rings, the station,
+// the cache cube, the ship, and every ring the game needs to show.
+import { CFG } from './config.js';
 
-import { WORLD_WIDTH, WORLD_HEIGHT, VIEW_WIDTH, VIEW_HEIGHT } from "./config.js";
-import { makeRandom, range } from "./random.js";
-
-// ---- projection constants -------------------------------------------------
-const FOV_DEG = 70;
-const FOCAL = (VIEW_HEIGHT / 2) / Math.tan((FOV_DEG / 2) * (Math.PI / 180));
-const CX = VIEW_WIDTH / 2;
-const CY = VIEW_HEIGHT / 2;
-
-// The Wren flies this high above the chart plane; the chase camera sits
-// behind her and looks ahead, so the ship reads in the lower frame and
-// the world opens up in front of her.
-const SHIP_ALT = 55;
-const CAM_BACK = 235;
-const CAM_UP = 145;
-const CAM_AHEAD = 330;
-
-// One sun for the whole Reach: from the north-west, high above the plane.
-// Every sphere is shaded against it, so the day side and the night side
-// always agree across the frame.
-const SUN = norm3([-0.55, 0.8, -0.42]);
-
-// ---- small 3D helpers -----------------------------------------------------
-function norm3(v) {
-  const l = Math.hypot(v[0], v[1], v[2]) || 1;
-  return [v[0] / l, v[1] / l, v[2] / l];
-}
-function cross3(a, b) {
-  return [
-    a[1] * b[2] - a[2] * b[1],
-    a[2] * b[0] - a[0] * b[2],
-    a[0] * b[1] - a[1] * b[0],
-  ];
-}
-function dot3(a, b) {
-  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-}
-
-// ---- camera ----------------------------------------------------------------
-// A smoothed chase camera. The first frame snaps to the ideal pose (so a
-// screenshot preset holds still); after that the camera eases after the
-// ship, which is what makes a turn feel like flying instead of spinning.
-let cam = null; // { px, py, pz, lx, ly, lz }
-
-function cameraIdeal(ship) {
-  const fx = Math.cos(ship.angle);
-  const fz = Math.sin(ship.angle);
-  return {
-    px: ship.x - fx * CAM_BACK,
-    py: SHIP_ALT + CAM_UP,
-    pz: ship.y - fz * CAM_BACK,
-    lx: ship.x + fx * CAM_AHEAD,
-    ly: SHIP_ALT - 25,
-    lz: ship.y + fz * CAM_AHEAD,
+// Deterministic starfield so screenshots are stable between runs.
+function mulberry32(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a |= 0; a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
 }
 
-function cameraUpdate(ship) {
-  const ideal = cameraIdeal(ship);
-  if (!cam) {
-    cam = ideal;
-    return cam;
-  }
-  const k = 0.14;
-  cam.px += (ideal.px - cam.px) * k;
-  cam.py += (ideal.py - cam.py) * k;
-  cam.pz += (ideal.pz - cam.pz) * k;
-  cam.lx += (ideal.lx - cam.lx) * k;
-  cam.ly += (ideal.ly - cam.ly) * k;
-  cam.lz += (ideal.lz - cam.lz) * k;
-  return cam;
+const rand = mulberry32(20261204);
+const STARS = [];
+for (let i = 0; i < 700; i++) {
+  const ang = rand() * Math.PI * 2;
+  const r = 2600 + rand() * 3600;
+  STARS.push({
+    x: Math.cos(ang) * r, y: -150 + rand() * 750, z: Math.sin(ang) * r,
+    s: 0.6 + rand() * 1.8, tw: rand() * Math.PI * 2,
+  });
+}
+const NEBULAE = [
+  { x: -1800, y: 300, z: -2200, r: 900, c: '88,60,180' },
+  { x: 2000, y: 260, z: -1600, r: 800, c: '30,90,140' },
+  { x: -2400, y: 320, z: 900, r: 1000, c: '140,50,90' },
+  { x: 1600, y: 280, z: 1800, r: 850, c: '40,110,90' },
+  { x: 0, y: 350, z: -2800, r: 1100, c: '90,60,160' },
+  { x: -600, y: 300, z: 2400, r: 750, c: '150,80,40' },
+  { x: 2400, y: 300, z: 400, r: 700, c: '60,60,120' },
+];
+
+const FOV = (70 * Math.PI) / 180;
+
+// The camera: fixed north-up tilt, smoothed follow, snaps on demand.
+export function makeCamera() {
+  return { tx: 0, tz: 170, zoom: 1, snapped: false, eye: null, f: null, r: null, u: null, focal: 0 };
 }
 
-// The camera's ground position, for callers that still think in 2D.
-export function cameraFor(ship) {
-  const c = cam || cameraUpdate(ship);
-  return { x: c.px, y: c.pz };
+function buildBasis(cam) {
+  const z = cam.zoom || 1;
+  const eye = { x: cam.tx, y: 175 * z, z: cam.tz + 240 * z };
+  const look = { x: cam.tx, y: 0, z: cam.tz - 80 * z };
+  let fx = look.x - eye.x, fy = look.y - eye.y, fz = look.z - eye.z;
+  const fl = Math.hypot(fx, fy, fz);
+  fx /= fl; fy /= fl; fz /= fl;
+  // right = cross(f, worldUp) = (-fz, 0, fx); up = cross(right, f)
+  let rx = -fz;
+  let rz = fx;
+  const rl = Math.hypot(rx, rz) || 1;
+  rx /= rl;
+  const r = { x: rx, y: 0, z: rz / rl };
+  // up = cross(r, f)
+  const u = {
+    x: r.y * fz - r.z * fy,
+    y: r.z * fx - r.x * fz,
+    z: r.x * fy - r.y * fx,
+  };
+  cam.eye = eye;
+  cam.f = { x: fx, y: fy, z: fz };
+  cam.r = r;
+  cam.u = u;
+  cam.focal = (CFG.viewHeight / 2) / Math.tan(FOV / 2);
 }
 
-function viewBasis(c) {
-  const f = norm3([c.lx - c.px, c.ly - c.py, c.lz - c.pz]);
-  const r = norm3([-f[2], 0, f[0]]);
-  const u = cross3(r, f);
-  return { f, r, u };
+// Follow the ship; `snap` jumps the camera at once (first frame, demos).
+export function updateCamera(cam, ship, dt, snap) {
+  const k = snap ? 1 : 1 - Math.exp(-3.5 * dt);
+  cam.tx += (ship.x - cam.tx) * k;
+  cam.tz += (ship.z - cam.tz) * k;
+  if (snap) cam.snapped = true;
+  buildBasis(cam);
 }
 
-// Project a 3D point to the screen. Returns null when behind the camera.
-function project(p, basis, c) {
-  const dx = p.x - c.px;
-  const dy = p.y - c.py;
-  const dz = p.z - c.pz;
-  const cz = dx * basis.f[0] + dy * basis.f[1] + dz * basis.f[2];
+// Project a world point to screen space. Returns null behind the camera.
+export function project(cam, x, y, z) {
+  const dx = x - cam.eye.x, dy = y - cam.eye.y, dz = z - cam.eye.z;
+  const cx = dx * cam.r.x + dy * cam.r.y + dz * cam.r.z;
+  const cy = dx * cam.u.x + dy * cam.u.y + dz * cam.u.z;
+  const cz = dx * cam.f.x + dy * cam.f.y + dz * cam.f.z;
   if (cz < 8) return null;
-  const cx = dx * basis.r[0] + dy * basis.r[1] + dz * basis.r[2];
-  const cy = dx * basis.u[0] + dy * basis.u[1] + dz * basis.u[2];
-  const s = FOCAL / cz;
-  return { x: CX + cx * s, y: CY - cy * s, z: cz, s };
+  const s = cam.focal / cz;
+  return { x: CFG.viewWidth / 2 + cx * s, y: CFG.viewHeight / 2 - cy * s, s, z: cz };
 }
 
-// Turn a screen click into a point on the chart plane, so a mouse click
-// still sets a course in 3D. Returns null when the click hits sky.
-export function screenToWorld(px, py, ship) {
-  const c = cam || cameraUpdate(ship);
-  const basis = viewBasis(c);
-  const nx = (px - CX) / FOCAL;
-  const ny = (CY - py) / FOCAL;
-  const dx = basis.r[0] * nx + basis.u[0] * ny + basis.f[0];
-  const dy = basis.r[1] * nx + basis.u[1] * ny + basis.f[1];
-  const dz = basis.r[2] * nx + basis.u[2] * ny + basis.f[2];
-  if (dy >= -0.001) return null;
-  const t = -c.py / dy;
-  return { x: c.px + dx * t, y: c.pz + dz * t };
+// Invert a screen point onto the ground plane (y = 0).
+export function screenToWorld(cam, sx, sy) {
+  const dx = (sx - CFG.viewWidth / 2) / cam.focal;
+  const dy = -(sy - CFG.viewHeight / 2) / cam.focal;
+  let wx = cam.r.x * dx + cam.u.x * dy + cam.f.x;
+  let wy = cam.r.y * dx + cam.u.y * dy + cam.f.y;
+  let wz = cam.r.z * dx + cam.u.z * dy + cam.f.z;
+  const len = Math.hypot(wx, wy, wz) || 1;
+  wx /= len; wy /= len; wz /= len;
+  if (wy >= -0.001) return null;
+  const t = -cam.eye.y / wy;
+  return { x: cam.eye.x + wx * t, z: cam.eye.z + wz * t };
 }
 
-// ---- sky -------------------------------------------------------------------
-// The starfield is real 3D scatter now: points through the whole volume,
-// so the camera's motion gives true parallax instead of a painted sheet.
-export function makeStarfield() {
-  const rng = makeRandom(20261204);
-  const stars = [];
-  for (let i = 0; i < 800; i += 1) {
-    stars.push({
-      x: range(rng, -1500, WORLD_WIDTH + 1500),
-      y: range(rng, -900, 1400),
-      z: range(rng, -1500, WORLD_HEIGHT + 1500),
-      r: range(rng, 0.7, 2.4),
-      twinkle: range(rng, 0, Math.PI * 2),
-      warm: rng() < 0.18,
-      hero: rng() < 0.03,
-    });
-  }
-  // Nebula billboards: big soft clouds of colour hung high above the
-  // plane, far enough that they wash the background instead of sitting
-  // on it. Their hue is the frame's colour.
-  const nebulae = [];
-  const hues = [265, 200, 20, 340, 150, 285, 45];
-  for (let i = 0; i < 7; i += 1) {
-    nebulae.push({
-      x: range(rng, 400, WORLD_WIDTH - 400),
-      y: range(rng, 500, 1100),
-      z: range(rng, 400, WORLD_HEIGHT - 400),
-      r: range(rng, 500, 950),
-      hue: hues[i % hues.length],
-    });
-  }
-  return { stars, nebulae, time: 0 };
-}
-
-export function makeParticles() {
-  return [];
-}
-
-// A thrust particle, spawned at the ship's tail while she burns. The
-// particles live in 3D now: behind the ship, drifting down and out.
-export function spawnThrust(particles, ship) {
-  const fx = Math.cos(ship.angle);
-  const fz = Math.sin(ship.angle);
-  const backX = ship.x - fx * 20;
-  const backZ = ship.y - fz * 20;
-  particles.push({
-    x: backX,
-    y: SHIP_ALT - 2,
-    z: backZ,
-    vx: -fx * 90 + (Math.random() - 0.5) * 50,
-    vy: (Math.random() - 0.5) * 24,
-    vz: -fz * 90 + (Math.random() - 0.5) * 50,
-    age: 0,
-    maxAge: 0.5 + Math.random() * 0.3,
-    size: 2 + Math.random() * 2.5,
-  });
-  if (particles.length > 220) particles.splice(0, particles.length - 220);
-}
-
-export function stepParticles(particles, dt) {
-  for (const p of particles) {
-    p.age += dt;
-    p.x += p.vx * dt;
-    p.y += p.vy * dt;
-    p.z += p.vz * dt;
-  }
-  return particles.filter((p) => p.age < p.maxAge);
-}
-
-// ---- the frame ---------------------------------------------------------------
-export function render(ctx, starfield, world, ship, scan, particles, time) {
-  starfield.time = time;
-  const c = cameraUpdate(ship);
-  const basis = viewBasis(c);
-
-  drawSky(ctx, starfield, basis, c, time);
-
-  // Sites far-to-near, so nearer worlds cover farther ones.
-  const sites = world.sites
-    .filter((s) => !s.hidden)
-    .map((s) => ({ s, depth: siteDepth(s, c, basis) }))
-    .filter((d) => d.depth > 0)
-    .sort((a, b) => b.depth - a.depth);
-  for (const { s } of sites) drawSite(ctx, s, scan, basis, c, time);
-
-  drawScanRings(ctx, scan, basis, c);
-  drawWaypoint(ctx, ship, basis, c);
-  drawParticles(ctx, particles, basis, c);
-  drawShip(ctx, ship, basis, c, time);
-  drawSurveyLabel(ctx, ship, scan, basis, c);
-  drawEdgeHint(ctx, c);
-}
-
-function siteDepth(s, c, basis) {
-  const dx = s.x - c.px;
-  const dy = 0 - c.py;
-  const dz = s.y - c.pz;
-  return dx * basis.f[0] + dy * basis.f[1] + dz * basis.f[2];
-}
-
-function drawSky(ctx, starfield, basis, c, time) {
-  // A deep indigo wash, not flat black: the frame has colour even where
-  // no star sits.
-  const bg = ctx.createLinearGradient(0, 0, 0, VIEW_HEIGHT);
-  bg.addColorStop(0, "#0b1030");
-  bg.addColorStop(0.55, "#070b1d");
-  bg.addColorStop(1, "#04060f");
-  ctx.fillStyle = bg;
-  ctx.fillRect(0, 0, VIEW_WIDTH, VIEW_HEIGHT);
-
-  // Nebulae first: farthest, softest, biggest.
-  for (const n of starfield.nebulae) {
-    const p = project({ x: n.x, y: n.y, z: n.z }, basis, c);
-    if (!p) continue;
-    const r = n.r * p.s;
-    if (r < 20) continue;
-    const g = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, r);
-    g.addColorStop(0, `hsla(${n.hue}, 75%, 48%, 0.2)`);
-    g.addColorStop(0.6, `hsla(${n.hue}, 75%, 42%, 0.1)`);
-    g.addColorStop(1, `hsla(${n.hue}, 75%, 42%, 0)`);
-    ctx.fillStyle = g;
-    ctx.fillRect(p.x - r, p.y - r, r * 2, r * 2);
-  }
-
-  // Stars, far-to-near, twinkling. A hero star gets a cross flare.
-  const drawn = [];
-  for (const s of starfield.stars) {
-    const p = project({ x: s.x, y: s.y, z: s.z }, basis, c);
-    if (!p) continue;
-    drawn.push({ s, p });
-  }
-  drawn.sort((a, b) => b.p.z - a.p.z);
-  for (const { s, p } of drawn) {
-    const dim = Math.max(0.35, Math.min(1, 1400 / p.z));
-    const alpha = (0.45 + 0.4 * Math.sin(time * 1.3 + s.twinkle)) * dim;
-    const size = Math.max(0.6, Math.min(2.6, s.r * p.s * 0.55));
-    ctx.fillStyle = s.warm ? `rgba(255, 214, 160, ${alpha})` : `rgba(214, 230, 255, ${alpha})`;
-    ctx.beginPath();
-    ctx.arc(p.x, p.y, size, 0, Math.PI * 2);
-    ctx.fill();
-    if (s.hero && size > 1.4) {
-      ctx.strokeStyle = `rgba(226, 232, 240, ${alpha * 0.5})`;
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(p.x - size * 4, p.y);
-      ctx.lineTo(p.x + size * 4, p.y);
-      ctx.moveTo(p.x, p.y - size * 4);
-      ctx.lineTo(p.x, p.y + size * 4);
-      ctx.stroke();
-    }
-  }
-}
-
-// ---- circles on the chart plane ----------------------------------------------
-// A circle that lives on the plane, sampled in 3D and split by depth
-// against a reference point, so the far half can be drawn behind a world
-// and the near half in front of it. Returns projected points or nulls.
-function circleSplit(cx, cz, radius, tilt, a0, a1, n, basis, c, refDepth) {
-  const back = [];
-  const front = [];
-  for (let i = 0; i <= n; i += 1) {
-    const a = a0 + ((a1 - a0) * i) / n;
-    const x = Math.cos(a) * radius;
-    const z = Math.sin(a) * radius;
-    const y = -z * Math.sin(tilt);
-    const zz = z * Math.cos(tilt);
-    const p = project({ x: cx + x, y, z: cz + zz }, basis, c);
-    if (!p) continue;
-    if (p.z > refDepth) back.push(p);
-    else front.push(p);
-  }
-  return { back, front };
-}
-
-function tracePoints(ctx, pts) {
-  if (pts.length < 2) return;
-  ctx.beginPath();
-  ctx.moveTo(pts[0].x, pts[0].y);
-  for (let i = 1; i < pts.length; i += 1) ctx.lineTo(pts[i].x, pts[i].y);
-}
-
-// ---- sites ---------------------------------------------------------------------
-function drawSite(ctx, s, scan, basis, c, time) {
-  const centre = { x: s.x, y: 0, z: s.y };
-  const pc = project(centre, basis, c);
-  if (!pc) return;
-  const depth = pc.z;
-  const screenR = Math.max(1.5, s.radius * pc.s);
-
-  // The survey orbit ring, split so the far half hides behind the world.
-  // The near half (and the survey arc's near half) are drawn after the
-  // world, below. arcFront carries the arc's near half across.
-  let arcFront = null;
-  if (s.id !== "meridian-gate") {
-    const ring = circleSplit(s.x, s.y, s.radius + 110, 0, 0, Math.PI * 2, 72, basis, c, depth);
-    ctx.strokeStyle = s.found ? "rgba(110, 231, 183, 0.4)" : "rgba(148, 163, 184, 0.35)";
-    ctx.setLineDash([6, 8]);
-    ctx.lineWidth = 1.5;
-    tracePoints(ctx, ring.back);
-    ctx.stroke();
-    ctx.setLineDash([]);
-    // Survey progress rides the same ring, thicker and green; back half now.
-    if (scan.surveyTarget === s && scan.surveyProgress > 0) {
-      const frac = Math.min(1, scan.surveyProgress / 2.2);
-      const arc = circleSplit(s.x, s.y, s.radius + 110, 0, -Math.PI / 2,
-        -Math.PI / 2 + frac * Math.PI * 2, 48, basis, c, depth);
-      ctx.strokeStyle = "rgba(110, 231, 183, 0.95)";
-      ctx.lineWidth = 4;
-      tracePoints(ctx, arc.back);
-      ctx.stroke();
-      arcFront = arc.front;
-    }
-  }
-
-  if (s.kind === "anomaly" && s.id === "the-maw") {
-    drawMaw(ctx, s, pc, screenR, basis, c, time);
-  } else if (s.kind === "station" || s.kind === "beacon") {
-    drawStation(ctx, s, pc, screenR, basis, c, time);
-  } else if (s.kind === "cache") {
-    drawCache(ctx, s, pc, screenR, basis, c, time);
-  } else {
-    drawPlanet(ctx, s, pc, screenR, basis, c, time);
-  }
-
-  // The orbit ring's near half belongs in front of the world, with the
-  // survey arc's near half riding it.
-  if (s.id !== "meridian-gate") {
-    const ring = circleSplit(s.x, s.y, s.radius + 110, 0, 0, Math.PI * 2, 72, basis, c, depth);
-    ctx.strokeStyle = s.found ? "rgba(110, 231, 183, 0.4)" : "rgba(148, 163, 184, 0.35)";
-    ctx.setLineDash([6, 8]);
-    ctx.lineWidth = 1.5;
-    tracePoints(ctx, ring.front);
-    ctx.stroke();
-    ctx.setLineDash([]);
-    if (arcFront) {
-      ctx.strokeStyle = "rgba(110, 231, 183, 0.95)";
-      ctx.lineWidth = 4;
-      tracePoints(ctx, arcFront);
-      ctx.stroke();
-    }
-  }
-
-  // Name label above the world, charted mark below it.
-  if (screenR > 5) {
-    ctx.font = "600 13px system-ui, sans-serif";
-    ctx.textAlign = "center";
-    ctx.fillStyle = "rgba(226, 232, 240, 0.92)";
-    ctx.fillText(s.name, pc.x, pc.y - screenR - 14);
-    if (s.found && s.kind !== "cache") {
-      ctx.fillStyle = "rgba(110, 231, 183, 0.95)";
-      ctx.font = "600 11px system-ui, sans-serif";
-      ctx.fillText("CHARTED ✓", pc.x, pc.y + screenR + 18);
-    }
-  }
-}
-
-// A planet or moon: a shaded sphere with a day/night terminator, an
-// atmosphere, drifting cloud bands, and a ring when it has one.
-function drawPlanet(ctx, s, pc, screenR, basis, c, time) {
-  // Atmosphere: a halo in the world's own colour.
-  const halo = ctx.createRadialGradient(pc.x, pc.y, screenR * 0.7, pc.x, pc.y, screenR * 1.55);
-  halo.addColorStop(0, hexA(s.color, 0.32));
-  halo.addColorStop(0.6, hexA(s.color, 0.12));
-  halo.addColorStop(1, hexA(s.color, 0));
-  ctx.fillStyle = halo;
-  ctx.beginPath();
-  ctx.arc(pc.x, pc.y, screenR * 1.55, 0, Math.PI * 2);
-  ctx.fill();
-
-  // The ring's far half goes behind the sphere (Choir of Ice).
-  if (s.id === "choir-of-ice") {
-    drawRingBand(ctx, s, pc, 1.25, 1.75, -0.42, "191, 219, 254", basis, c, true);
-  }
-
-  // The sphere: a radial gradient whose bright point sits toward the sun.
-  // The highlight is pulled partway in from the rim so it lands on the
-  // disc instead of outside it.
-  const hl = project(
-    { x: s.x + SUN[0] * s.radius, y: SUN[1] * s.radius, z: s.y + SUN[2] * s.radius },
-    basis, c,
-  );
-  const hx = hl ? pc.x + (hl.x - pc.x) * 0.45 : pc.x - screenR * 0.35;
-  const hy = hl ? pc.y + (hl.y - pc.y) * 0.45 : pc.y - screenR * 0.35;
-  const g = ctx.createRadialGradient(hx, hy, screenR * 0.1, pc.x, pc.y, screenR);
-  g.addColorStop(0, lighten(s.color, 0.35));
-  g.addColorStop(0.45, s.color);
-  g.addColorStop(1, darken(s.color, 0.45));
-  ctx.fillStyle = g;
-  ctx.beginPath();
-  ctx.arc(pc.x, pc.y, screenR, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Cloud bands, clipped to the disc, drifting slowly.
+// Stroke a ground-plane circle (projected point by point, so it stays a
+// true circle in the world even under perspective).
+function groundCircle(ctx, cam, cx, cz, radius, style, width, dash) {
   ctx.save();
-  ctx.beginPath();
-  ctx.arc(pc.x, pc.y, screenR, 0, Math.PI * 2);
-  ctx.clip();
-  ctx.strokeStyle = "rgba(255,255,255,0.22)";
-  ctx.lineWidth = Math.max(2, screenR * 0.09);
-  const bands = s.id === "choir-of-ice" ? 4 : 3;
-  for (let i = -1; i < bands - 1; i += 1) {
-    ctx.beginPath();
-    ctx.arc(pc.x, pc.y + i * screenR * 0.5 + Math.sin(time * 0.3 + i) * 3,
-      screenR * 0.92, Math.PI * 0.15, Math.PI * 0.85);
-    ctx.stroke();
-  }
-  // Cinderfall's lava cracks glow through the crust.
-  if (s.id === "cinderfall") {
-    ctx.strokeStyle = "rgba(251, 146, 60, 0.5)";
-    ctx.lineWidth = Math.max(1.5, screenR * 0.04);
-    for (let i = 0; i < 3; i += 1) {
-      ctx.beginPath();
-      ctx.arc(pc.x + Math.sin(time * 0.5 + i * 2) * 4, pc.y + (i - 1) * screenR * 0.4,
-        screenR * 0.5, Math.PI * (0.1 + i * 0.2), Math.PI * (0.5 + i * 0.2));
-      ctx.stroke();
-    }
-  }
-  // The night side: darkness creeping in from the anti-sun side, kept
-  // soft so the day side keeps its colour.
-  const night = ctx.createRadialGradient(
-    pc.x - (hx - pc.x) * 1.1, pc.y - (hy - pc.y) * 1.1, screenR * 0.15,
-    pc.x, pc.y, screenR * 0.95,
-  );
-  night.addColorStop(0, "rgba(8, 16, 40, 0.72)");
-  night.addColorStop(0.5, "rgba(8, 16, 40, 0.22)");
-  night.addColorStop(1, "rgba(8, 16, 40, 0)");
-  ctx.fillStyle = night;
-  ctx.fillRect(pc.x - screenR, pc.y - screenR, screenR * 2, screenR * 2);
-  ctx.restore();
-
-  // The ring's near half comes over the sphere.
-  if (s.id === "choir-of-ice") {
-    drawRingBand(ctx, s, pc, 1.25, 1.75, -0.42, "191, 219, 254", basis, c, false);
-  }
-
-  // A thin bright rim on the sun side, so the sphere sits in the light.
-  ctx.strokeStyle = "rgba(255, 255, 255, 0.22)";
-  ctx.lineWidth = 1.5;
-  ctx.beginPath();
-  ctx.arc(pc.x, pc.y, screenR - 0.5, Math.PI * 0.6, Math.PI * 1.5);
-  ctx.stroke();
-
-  if (s.found) {
-    ctx.strokeStyle = "rgba(110, 231, 183, 0.8)";
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.arc(pc.x, pc.y, screenR + 6, 0, Math.PI * 2);
-    ctx.stroke();
-  }
-}
-
-// A tilted ring band around a world, drawn in two halves: back (before
-// the sphere) or front (after it). front=false draws the far half.
-function drawRingBand(ctx, s, pc, innerMul, outerMul, tilt, rgb, basis, c, back) {
-  const mid = circleSplit(s.x, s.y, s.radius * ((innerMul + outerMul) / 2), tilt,
-    0, Math.PI * 2, 72, basis, c, pc.z);
-  const pts = back ? mid.back : mid.front;
-  if (pts.length < 2) return;
-  const width = Math.max(2, (s.radius * (outerMul - innerMul)) * pc.s * 0.45);
-  ctx.strokeStyle = `rgba(${rgb}, ${back ? 0.32 : 0.5})`;
+  ctx.strokeStyle = style;
   ctx.lineWidth = width;
-  ctx.lineCap = "round";
-  tracePoints(ctx, pts);
-  ctx.stroke();
-  // A bright core line, so the ring reads as lit ice, not a flat ribbon.
-  ctx.strokeStyle = `rgba(${rgb}, ${back ? 0.5 : 0.85})`;
-  ctx.lineWidth = 2;
-  tracePoints(ctx, pts);
-  ctx.stroke();
-}
-
-// The Maw: a black event horizon drinking the light, wrapped in a
-// glowing accretion disc.
-function drawMaw(ctx, s, pc, screenR, basis, c, time) {
-  const glow = ctx.createRadialGradient(pc.x, pc.y, 0, pc.x, pc.y, screenR * 2.2);
-  glow.addColorStop(0, "rgba(139, 92, 246, 0.5)");
-  glow.addColorStop(0.5, "rgba(139, 92, 246, 0.12)");
-  glow.addColorStop(1, "rgba(139, 92, 246, 0)");
-  ctx.fillStyle = glow;
+  if (dash) ctx.setLineDash(dash);
   ctx.beginPath();
-  ctx.arc(pc.x, pc.y, screenR * 2.2, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Accretion disc, tilted and spinning slowly, back half first.
-  const tilt = 0.35 + Math.sin(time * 0.4) * 0.05;
-  drawRingBand(ctx, s, pc, 1.05, 1.7, tilt, "196, 141, 255", basis, c, true);
-  drawRingBand(ctx, s, pc, 0.85, 1.05, tilt, "251, 146, 60", basis, c, true);
-
-  ctx.fillStyle = "#000000";
-  ctx.beginPath();
-  ctx.arc(pc.x, pc.y, screenR * 0.55, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.strokeStyle = "rgba(196, 181, 253, 0.9)";
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.arc(pc.x, pc.y, screenR * 0.55, 0, Math.PI * 2);
-  ctx.stroke();
-
-  drawRingBand(ctx, s, pc, 1.05, 1.7, tilt, "196, 141, 255", basis, c, false);
-  drawRingBand(ctx, s, pc, 0.85, 1.05, tilt, "251, 146, 60", basis, c, false);
-}
-
-// A built thing: a ring station with spokes and a lit core, floating
-// above the plane.
-function drawStation(ctx, s, pc, screenR, basis, c, time) {
-  const alt = 26;
-  const core = project({ x: s.x, y: alt, z: s.y }, basis, c);
-  if (!core) return;
-  const ringR = screenR * 0.85;
-  const glow = ctx.createRadialGradient(core.x, core.y, 0, core.x, core.y, ringR * 1.8);
-  glow.addColorStop(0, hexA(s.color, 0.25));
-  glow.addColorStop(1, hexA(s.color, 0));
-  ctx.fillStyle = glow;
-  ctx.beginPath();
-  ctx.arc(core.x, core.y, ringR * 1.8, 0, Math.PI * 2);
-  ctx.fill();
-
-  // The station ring, flat on the sky.
-  const ring = circleSplit(s.x, s.y, s.radius * 0.8, 0, 0, Math.PI * 2, 48, basis, c, core.z);
-  ctx.strokeStyle = s.color;
-  ctx.lineWidth = 3;
-  tracePoints(ctx, ring.back);
-  ctx.stroke();
-  tracePoints(ctx, ring.front);
-  ctx.stroke();
-  // Spokes, turning slowly.
-  for (let i = 0; i < 4; i += 1) {
-    const a = (i * Math.PI) / 2 + time * 0.05;
-    const p1 = project({
-      x: s.x + Math.cos(a) * s.radius * 0.4,
-      y: alt,
-      z: s.y + Math.sin(a) * s.radius * 0.4,
-    }, basis, c);
-    const p2 = project({
-      x: s.x + Math.cos(a) * s.radius * 0.8,
-      y: alt,
-      z: s.y + Math.sin(a) * s.radius * 0.8,
-    }, basis, c);
-    if (!p1 || !p2) continue;
-    ctx.strokeStyle = s.color;
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(p1.x, p1.y);
-    ctx.lineTo(p2.x, p2.y);
-    ctx.stroke();
+  let started = false;
+  for (let i = 0; i <= 48; i++) {
+    const a = (i / 48) * Math.PI * 2;
+    const p = project(cam, cx + Math.cos(a) * radius, 0, cz + Math.sin(a) * radius);
+    if (!p) continue;
+    if (!started) { ctx.moveTo(p.x, p.y); started = true; }
+    else ctx.lineTo(p.x, p.y);
   }
-  // The lit core, pulsing.
-  const pulse = 0.6 + 0.4 * Math.sin(time * 2.2);
-  ctx.fillStyle = s.color;
-  ctx.globalAlpha = pulse;
-  ctx.beginPath();
-  ctx.arc(core.x, core.y, Math.max(2, screenR * 0.22), 0, Math.PI * 2);
-  ctx.fill();
-  ctx.globalAlpha = 1;
-}
-
-// A fuel cache: a small amber crate, blinking, waiting to be found.
-function drawCache(ctx, s, pc, screenR, basis, c, time) {
-  const alt = 14;
-  const half = 11;
-  const corners = [];
-  for (const [dx, dy, dz] of [
-    [-1, -1, -1], [1, -1, -1], [1, 1, -1], [-1, 1, -1],
-    [-1, -1, 1], [1, -1, 1], [1, 1, 1], [-1, 1, 1],
-  ]) {
-    corners.push(project({
-      x: s.x + dx * half,
-      y: alt + dy * half,
-      z: s.y + dz * half,
-    }, basis, c));
-  }
-  if (corners.some((p) => !p)) return;
-  const faces = [
-    [0, 1, 2, 3], [4, 5, 6, 7], [0, 1, 5, 4],
-    [2, 3, 7, 6], [1, 2, 6, 5], [0, 3, 7, 4],
-  ];
-  const blink = 0.55 + 0.45 * Math.sin(time * 3);
-  const faceList = faces.map((f) => ({
-    f,
-    depth: f.reduce((sum, i) => sum + corners[i].z, 0) / f.length,
-  })).sort((a, b) => b.depth - a.depth);
-  for (const { f } of faceList) {
-    ctx.fillStyle = `rgba(245, 158, 11, ${0.5 * blink + 0.25})`;
-    ctx.beginPath();
-    ctx.moveTo(corners[f[0]].x, corners[f[0]].y);
-    for (let i = 1; i < f.length; i += 1) ctx.lineTo(corners[f[i]].x, corners[f[i]].y);
-    ctx.closePath();
-    ctx.fill();
-    ctx.strokeStyle = "rgba(255, 247, 237, 0.9)";
-    ctx.lineWidth = 1.5;
-    ctx.stroke();
-  }
-}
-
-// ---- scan, waypoint, particles, ship -----------------------------------------
-function drawScanRings(ctx, scan, basis, c) {
-  for (const p of scan.pings) {
-    const t = p.age / p.maxAge;
-    const radius = 40 + t * 950;
-    const alpha = (1 - t) * 0.8;
-    const pts = [];
-    for (let i = 0; i <= 48; i += 1) {
-      const a = (i / 48) * Math.PI * 2;
-      const q = project({ x: p.x + Math.cos(a) * radius, y: 0, z: p.y + Math.sin(a) * radius }, basis, c);
-      if (q) pts.push(q);
-    }
-    if (pts.length < 2) continue;
-    ctx.strokeStyle = `rgba(125, 211, 252, ${alpha})`;
-    ctx.lineWidth = 2.5;
-    tracePoints(ctx, pts);
-    ctx.closePath();
-    ctx.stroke();
-    ctx.strokeStyle = `rgba(125, 211, 252, ${alpha * 0.4})`;
-    ctx.lineWidth = 8;
-    tracePoints(ctx, pts);
-    ctx.closePath();
-    ctx.stroke();
-  }
-}
-
-function drawWaypoint(ctx, ship, basis, c) {
-  if (!ship.waypoint) return;
-  const p = project({ x: ship.waypoint.x, y: 0, z: ship.waypoint.y }, basis, c);
-  const top = project({ x: ship.waypoint.x, y: 160, z: ship.waypoint.y }, basis, c);
-  if (!p) return;
-  if (top) {
-    ctx.strokeStyle = "rgba(251, 191, 36, 0.35)";
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(p.x, p.y);
-    ctx.lineTo(top.x, top.y);
-    ctx.stroke();
-  }
-  ctx.strokeStyle = "rgba(251, 191, 36, 0.9)";
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.arc(p.x, p.y, 10, 0, Math.PI * 2);
+  ctx.closePath();
   ctx.stroke();
-  ctx.beginPath();
-  ctx.moveTo(p.x - 16, p.y);
-  ctx.lineTo(p.x + 16, p.y);
-  ctx.moveTo(p.x, p.y - 16);
-  ctx.lineTo(p.x, p.y + 16);
-  ctx.stroke();
-}
-
-function drawParticles(ctx, particles, basis, c) {
-  ctx.save();
-  ctx.globalCompositeOperation = "lighter";
-  for (const p of particles) {
-    const q = project({ x: p.x, y: p.y, z: p.z }, basis, c);
-    if (!q) continue;
-    const alpha = 1 - p.age / p.maxAge;
-    ctx.fillStyle = `rgba(251, 146, 60, ${alpha})`;
-    ctx.beginPath();
-    ctx.arc(q.x, q.y, Math.max(0.5, p.size * q.s * 0.6 * alpha + 0.5), 0, Math.PI * 2);
-    ctx.fill();
-  }
   ctx.restore();
 }
 
-// The Wren as a solid skiff: a dart of shaded triangles, a lit canopy,
-// and a flame while she burns.
-const SHIP_VERTS = [
-  [0, 1, 30], // 0 nose
-  [0, 7, 8], // 1 canopy
-  [0, 4, -10], // 2 spine
-  [0, 5, -22], // 3 tail top
-  [-28, 0, -14], // 4 left wing tip
-  [28, 0, -14], // 5 right wing tip
-  [-10, 0, -24], // 6 left tail
-  [10, 0, -24], // 7 right tail
-  [0, -3, 2], // 8 belly
-];
-const SHIP_FACES = [
-  [0, 1, 4], [0, 5, 1], // nose planes
-  [1, 4, 2], [1, 2, 5], // mid hull
-  [4, 2, 6], [5, 7, 2], // wings
-  [2, 6, 3], [2, 3, 7], // tail fins
-  [0, 8, 4], [0, 5, 8], // belly sides
-  [8, 6, 4], [8, 5, 7], // underside
-  [6, 3, 7], // tail cap
-];
-const SHIP_BASE = ["#dbe7f3", "#dbe7f3", "#c3d5e6", "#c3d5e6", "#9db8cc", "#9db8cc",
-  "#8fa9c0", "#8fa9c0", "#b8cbdc", "#b8cbdc", "#7d99b0", "#7d99b0", "#5f7a92"];
+function shade(hex, f) {
+  const n = parseInt(hex.slice(1), 16);
+  const r = Math.min(255, Math.round(((n >> 16) & 255) * f));
+  const g = Math.min(255, Math.round(((n >> 8) & 255) * f));
+  const b = Math.min(255, Math.round((n & 255) * f));
+  return `rgb(${r},${g},${b})`;
+}
 
-function drawShip(ctx, ship, basis, c, time) {
-  const sin = Math.sin(ship.angle);
-  const cos = Math.cos(ship.angle);
-  // Local (x, y, z) -> world: right (-sin, 0, cos), up (0,1,0),
-  // forward (cos, 0, sin). Nose (+z) maps onto the heading.
-  const toWorld = (v) => ({
-    x: ship.x + v[0] * -sin + v[2] * cos,
-    y: SHIP_ALT + v[1],
-    z: ship.y + v[0] * cos + v[2] * sin,
-  });
-  const world = SHIP_VERTS.map(toWorld);
-  const projected = world.map((p) => project(p, basis, c));
-  if (projected.some((p) => !p)) return;
-  const shipScreen = project({ x: ship.x, y: SHIP_ALT, z: ship.y }, basis, c);
-  if (!shipScreen) return;
+// A shaded sphere: lit from the top-left, a night terminator, atmosphere
+// glow, and faint cloud bands. `t` is the running clock (clouds drift).
+function drawWorld(ctx, cam, w, t) {
+  const p = project(cam, w.x, 0, w.z);
+  if (!p) return;
+  const r = Math.max(2, w.radius * p.s);
+  // Atmosphere glow.
+  const glow = ctx.createRadialGradient(p.x, p.y, r * 0.7, p.x, p.y, r * 1.45);
+  glow.addColorStop(0, w.glow + '00');
+  glow.addColorStop(0.75, w.glow + '22');
+  glow.addColorStop(1, w.glow + '00');
+  ctx.fillStyle = glow;
+  ctx.beginPath();
+  ctx.arc(p.x, p.y, r * 1.45, 0, Math.PI * 2);
+  ctx.fill();
+  // Lit sphere.
+  const lx = p.x - r * 0.35, ly = p.y - r * 0.35;
+  const sphere = ctx.createRadialGradient(lx, ly, r * 0.1, p.x, p.y, r);
+  sphere.addColorStop(0, shade(w.color, 1.25));
+  sphere.addColorStop(0.55, w.color);
+  sphere.addColorStop(1, shade(w.dark, 1));
+  ctx.fillStyle = sphere;
+  ctx.beginPath();
+  ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
+  ctx.fill();
+  // Night terminator on the lower-right side.
+  const night = ctx.createLinearGradient(p.x - r, p.y - r, p.x + r, p.y + r);
+  night.addColorStop(0, 'rgba(0,0,10,0)');
+  night.addColorStop(0.55, 'rgba(0,0,10,0)');
+  night.addColorStop(1, 'rgba(0,0,12,0.55)');
+  ctx.fillStyle = night;
+  ctx.beginPath();
+  ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
+  ctx.fill();
+  // Cloud bands.
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
+  ctx.clip();
+  ctx.strokeStyle = 'rgba(255,255,255,0.10)';
+  ctx.lineWidth = Math.max(1, r * 0.08);
+  for (let i = 0; i < 3; i++) {
+    const yy = p.y + (i - 1) * r * 0.45 + Math.sin(t * 0.3 + i * 2) * r * 0.05;
+    ctx.beginPath();
+    ctx.arc(p.x, yy, r * 0.95, Math.PI * 0.15, Math.PI * 0.85);
+    ctx.stroke();
+  }
+  ctx.restore();
+  // Name label.
+  ctx.font = '600 13px system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillStyle = 'rgba(230,235,255,0.92)';
+  ctx.fillText(w.name.toUpperCase(), p.x, p.y + r + 18);
+  if (w.charted) {
+    ctx.fillStyle = '#8fe6b0';
+    ctx.font = '700 11px system-ui, sans-serif';
+    ctx.fillText('CHARTED', p.x, p.y + r + 33);
+  }
+}
 
-  // Thrust flame, flickering with time, drawn additive behind the tail.
+function drawRinged(ctx, cam, w, t, front) {
+  // A ring around a world: back half before the sphere, front half after.
+  const p = project(cam, w.x, 0, w.z);
+  if (!p) return;
+  const rr = w.radius * 1.7 * p.s;
+  ctx.save();
+  ctx.strokeStyle = 'rgba(210,230,245,0.55)';
+  ctx.lineWidth = Math.max(1.5, rr * 0.045);
+  ctx.beginPath();
+  ctx.ellipse(p.x, p.y, rr, rr * 0.3, -0.25, front ? 0 : Math.PI, front ? Math.PI : Math.PI * 2);
+  ctx.stroke();
+  ctx.strokeStyle = 'rgba(210,230,245,0.9)';
+  ctx.lineWidth = Math.max(1, rr * 0.02);
+  ctx.beginPath();
+  ctx.ellipse(p.x, p.y, rr, rr * 0.3, -0.25, front ? 0 : Math.PI, front ? Math.PI : Math.PI * 2);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawGate(ctx, cam, t) {
+  const p = project(cam, 0, 0, 0);
+  if (!p) return;
+  const r = Math.max(2, 46 * p.s);
+  const pulse = 1 + Math.sin(t * 2.4) * 0.08;
+  ctx.save();
+  ctx.strokeStyle = '#ffd94d';
+  ctx.lineWidth = Math.max(1.5, r * 0.09);
+  ctx.beginPath();
+  ctx.arc(p.x, p.y, r * pulse, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.strokeStyle = 'rgba(255,217,77,0.5)';
+  ctx.lineWidth = Math.max(1, r * 0.05);
+  for (let i = 0; i < 4; i++) {
+    const a = (i / 4) * Math.PI * 2 + t * 0.15;
+    ctx.beginPath();
+    ctx.moveTo(p.x + Math.cos(a) * r * 0.35, p.y + Math.sin(a) * r * 0.35);
+    ctx.lineTo(p.x + Math.cos(a) * r, p.y + Math.sin(a) * r);
+    ctx.stroke();
+  }
+  const core = ctx.createRadialGradient(p.x, p.y, 1, p.x, p.y, r * 0.4);
+  core.addColorStop(0, '#fff6c8');
+  core.addColorStop(1, 'rgba(255,217,77,0)');
+  ctx.fillStyle = core;
+  ctx.beginPath();
+  ctx.arc(p.x, p.y, r * 0.4, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+  ctx.font = '600 13px system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillStyle = 'rgba(230,235,255,0.92)';
+  ctx.fillText('MERIDIAN GATE', p.x, p.y + r + 18);
+  ctx.fillStyle = '#ffd94d';
+  ctx.font = '700 11px system-ui, sans-serif';
+  ctx.fillText('REFUEL', p.x, p.y + r + 33);
+}
+
+function drawCache(ctx, cam, t) {
+  const p = project(cam, 950, 0, -450);
+  if (!p) return;
+  const s = Math.max(2, 34 * p.s);
+  const bob = Math.sin(t * 1.6) * s * 0.12;
+  const pts = [];
+  for (let i = 0; i < 8; i++) {
+    const dx = (i & 1 ? 1 : -1) * s * 0.7;
+    const dy = (i & 2 ? 1 : -1) * s * 0.7;
+    const dz = (i & 4 ? 1 : -1) * s * 0.7;
+    const q = project(cam, 950 + dx, 40 + dy + bob, -450 + dz);
+    pts.push(q || { x: p.x, y: p.y - bob });
+  }
+  const face = (a, b, c, d, color) => {
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(pts[a].x, pts[a].y);
+    ctx.lineTo(pts[b].x, pts[b].y);
+    ctx.lineTo(pts[c].x, pts[c].y);
+    ctx.lineTo(pts[d].x, pts[d].y);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255,233,138,0.9)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+  };
+  face(4, 5, 7, 6, '#8a6d1f');
+  face(2, 3, 7, 6, '#c9a227');
+  face(1, 3, 7, 5, '#ffe98a');
+  ctx.font = '600 12px system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillStyle = 'rgba(230,235,255,0.92)';
+  ctx.fillText('FUEL CACHE ALPHA', p.x, p.y + s * 1.4);
+}
+
+function drawMaw(ctx, cam, t) {
+  const p = project(cam, 0, 0, -1100);
+  if (!p) return;
+  const r = Math.max(2, 92 * p.s);
+  ctx.save();
+  // Accretion glow.
+  const glow = ctx.createRadialGradient(p.x, p.y, r * 0.4, p.x, p.y, r * 2.2);
+  glow.addColorStop(0, 'rgba(180,90,255,0.28)');
+  glow.addColorStop(0.6, 'rgba(255,120,60,0.16)');
+  glow.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = glow;
+  ctx.beginPath();
+  ctx.arc(p.x, p.y, r * 2.2, 0, Math.PI * 2);
+  ctx.fill();
+  // Accretion ring (back half).
+  ctx.strokeStyle = 'rgba(255,150,70,0.85)';
+  ctx.lineWidth = Math.max(2, r * 0.12);
+  ctx.beginPath();
+  ctx.ellipse(p.x, p.y, r * 1.7, r * 0.5, -0.2, Math.PI, Math.PI * 2);
+  ctx.stroke();
+  // The black disc.
+  ctx.fillStyle = '#000';
+  ctx.beginPath();
+  ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(200,140,255,0.9)';
+  ctx.lineWidth = Math.max(1, r * 0.04);
+  ctx.stroke();
+  // Accretion ring (front half).
+  ctx.strokeStyle = 'rgba(255,190,110,0.95)';
+  ctx.lineWidth = Math.max(2, r * 0.14);
+  ctx.beginPath();
+  ctx.ellipse(p.x, p.y, r * 1.7, r * 0.5, -0.2, 0, Math.PI);
+  ctx.stroke();
+  ctx.restore();
+  ctx.font = '600 13px system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#e8b4ff';
+  ctx.fillText('THE MAW', p.x, p.y + r * 1.9 + 14);
+}
+
+function drawShip(ctx, cam, ship, t) {
+  const p = project(cam, ship.x, 0, ship.z);
+  if (!p) return;
+  const s = Math.max(3, 30 * p.s);
+  // Ground shadow.
+  ctx.fillStyle = 'rgba(0,0,0,0.4)';
+  ctx.beginPath();
+  ctx.ellipse(p.x, p.y + s * 0.9, s * 0.9, s * 0.32, 0, 0, Math.PI * 2);
+  ctx.fill();
+  // Low-fuel halo.
+  if (ship.fuel < 25) {
+    const halo = ctx.createRadialGradient(p.x, p.y, s * 0.4, p.x, p.y, s * 2.2);
+    halo.addColorStop(0, 'rgba(255,80,60,0.4)');
+    halo.addColorStop(1, 'rgba(255,80,60,0)');
+    ctx.fillStyle = halo;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, s * 2.2, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.save();
+  ctx.translate(p.x, p.y - s * 0.4);
+  ctx.rotate(ship.heading);
+  // Thrust flame.
   if (ship.thrusting) {
-    const flick = 16 + Math.sin(time * 40) * 5 + Math.sin(time * 23) * 4;
-    const tail = toWorld([0, 1, -24]);
-    const tip = toWorld([0, 1, -24 - flick - 14]);
-    const left = toWorld([-7, 1, -22]);
-    const right = toWorld([7, 1, -22]);
-    const pt = project(tip, basis, c);
-    const pl = project(left, basis, c);
-    const pr = project(right, basis, c);
-    if (pt && pl && pr) {
+    const fl = s * (1.1 + Math.sin(t * 30) * 0.25);
+    const grad = ctx.createLinearGradient(0, s * 0.5, 0, s * 0.5 + fl);
+    grad.addColorStop(0, 'rgba(255,220,120,0.95)');
+    grad.addColorStop(0.5, 'rgba(255,140,50,0.8)');
+    grad.addColorStop(1, 'rgba(255,80,30,0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.moveTo(-s * 0.32, s * 0.45);
+    ctx.lineTo(0, s * 0.5 + fl);
+    ctx.lineTo(s * 0.32, s * 0.45);
+    ctx.closePath();
+    ctx.fill();
+  }
+  // Hull: a shaded dart with a lit canopy.
+  const hull = ctx.createLinearGradient(-s, 0, s, 0);
+  hull.addColorStop(0, '#8fa8c8');
+  hull.addColorStop(0.5, '#e8eef8');
+  hull.addColorStop(1, '#5a7292');
+  ctx.fillStyle = hull;
+  ctx.beginPath();
+  ctx.moveTo(0, -s);
+  ctx.lineTo(s * 0.62, s * 0.62);
+  ctx.lineTo(0, s * 0.3);
+  ctx.lineTo(-s * 0.62, s * 0.62);
+  ctx.closePath();
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(10,16,32,0.8)';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  ctx.fillStyle = '#7be495';
+  ctx.beginPath();
+  ctx.arc(0, -s * 0.28, s * 0.2, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
+// Full frame. `view` carries the run state, the ship, the camera, the
+// clock, the hovered place, the course target and transient effects.
+export function renderFrame(ctx, view) {
+  const { state, ship, cam, t } = view;
+  const W = CFG.viewWidth, H = CFG.viewHeight;
+  // Deep space.
+  const bg = ctx.createLinearGradient(0, 0, 0, H);
+  bg.addColorStop(0, '#050914');
+  bg.addColorStop(0.6, '#0a1024');
+  bg.addColorStop(1, '#04060e');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, W, H);
+  // Nebulae.
+  for (const n of NEBULAE) {
+    const p = project(cam, n.x, n.y, n.z);
+    if (!p) continue;
+    const r = Math.max(4, n.r * p.s);
+    const g = ctx.createRadialGradient(p.x, p.y, 1, p.x, p.y, r);
+    g.addColorStop(0, `rgba(${n.c},0.20)`);
+    g.addColorStop(1, `rgba(${n.c},0)`);
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  // Stars.
+  for (const st of STARS) {
+    const p = project(cam, st.x, st.y, st.z);
+    if (!p) continue;
+    const a = 0.35 + 0.3 * Math.sin(t * 1.5 + st.tw);
+    ctx.fillStyle = `rgba(235,240,255,${a.toFixed(2)})`;
+    ctx.fillRect(p.x, p.y, st.s, st.s);
+  }
+  // The Maw first (it is the farthest thing north).
+  drawMaw(ctx, cam, t);
+  // Worlds, far to near.
+  const worlds = [...state.worlds].filter((w) => w.revealed)
+    .sort((a, b) => {
+      const pa = project(cam, a.x, 0, a.z);
+      const pb = project(cam, b.x, 0, b.z);
+      return (pb ? pb.z : 0) - (pa ? pa.z : 0);
+    });
+  for (const w of worlds) {
+    if (w.ringed) drawRinged(ctx, cam, w, t, false);
+  }
+  for (const w of worlds) drawWorld(ctx, cam, w, t);
+  for (const w of worlds) {
+    if (w.ringed) drawRinged(ctx, cam, w, t, true);
+  }
+  // Orbit rings for uncharted visible worlds (the survey band).
+  for (const w of worlds) {
+    if (w.charted) continue;
+    groundCircle(ctx, cam, w.x, w.z, w.radius + CFG.surveyPad,
+      'rgba(255,217,77,0.4)', 1.5, [8, 8]);
+  }
+  // The gate and the cache.
+  drawGate(ctx, cam, t);
+  if (state.cache.revealed && !state.cache.charted) drawCache(ctx, cam, t);
+  // Survey progress ring around the world being surveyed.
+  const target = view.surveyTarget;
+  if (target && target.survey > 0 && target.survey < 1) {
+    groundCircle(ctx, cam, target.x, target.z, target.radius + CFG.surveyPad,
+      '#8fe6b0', 3, null);
+    const p = project(cam, target.x, 0, target.z);
+    if (p) {
+      ctx.font = '700 15px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#8fe6b0';
+      ctx.fillText(`SURVEYING ${Math.round(target.survey * 100)}%`, p.x, p.y + (target.radius * p.s) + 38);
+    }
+  }
+  // Course line + waypoint marker.
+  if (ship.course) {
+    const a = project(cam, ship.x, 0, ship.z);
+    const b = project(cam, ship.course.x, 0, ship.course.z);
+    if (a && b) {
       ctx.save();
-      ctx.globalCompositeOperation = "lighter";
-      const g = ctx.createLinearGradient(pl.x, pl.y, pt.x, pt.y);
-      g.addColorStop(0, "rgba(254, 240, 138, 0.95)");
-      g.addColorStop(0.5, "rgba(251, 146, 60, 0.75)");
-      g.addColorStop(1, "rgba(251, 146, 60, 0)");
-      ctx.fillStyle = g;
+      ctx.strokeStyle = 'rgba(255,217,77,0.75)';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([6, 6]);
       ctx.beginPath();
-      ctx.moveTo(pl.x, pl.y);
-      ctx.lineTo(pt.x, pt.y);
-      ctx.lineTo(pr.x, pr.y);
-      ctx.closePath();
-      ctx.fill();
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.strokeStyle = '#ffd94d';
+      ctx.beginPath();
+      ctx.arc(b.x, b.y, 9, 0, Math.PI * 2);
+      ctx.stroke();
+      // Name the waypoint only when it is open space: a world already
+      // carries its own label, and a second one would print over it.
+      if (!ship.course.place) {
+        ctx.fillStyle = '#ffd94d';
+        ctx.font = '700 11px system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(ship.course.label || 'COURSE', b.x, b.y - 14);
+      }
       ctx.restore();
     }
   }
-
-  // Faces far-to-near, shaded by the sun.
-  const faces = SHIP_FACES.map((f, i) => {
-    const a = world[f[0]];
-    const b = world[f[1]];
-    const d = world[f[2]];
-    const n = norm3(cross3(
-      [b.x - a.x, b.y - a.y, b.z - a.z],
-      [d.x - a.x, d.y - a.y, d.z - a.z],
-    ));
-    const shade = 0.5 + 0.5 * Math.max(0, dot3(n, SUN));
-    const depth = (projected[f[0]].z + projected[f[1]].z + projected[f[2]].z) / 3;
-    return { f, i, shade, depth };
-  }).sort((a, b) => b.depth - a.depth);
-  for (const { f, i, shade } of faces) {
-    ctx.fillStyle = shadeHex(SHIP_BASE[i], shade);
-    ctx.strokeStyle = "rgba(14, 165, 233, 0.55)";
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(projected[f[0]].x, projected[f[0]].y);
-    ctx.lineTo(projected[f[1]].x, projected[f[1]].y);
-    ctx.lineTo(projected[f[2]].x, projected[f[2]].y);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
+  // Range ring: how far this fuel reaches, on the main view.
+  groundCircle(ctx, cam, ship.x, ship.z, ship.fuel * CFG.rangePerFuel,
+    ship.fuel < 25 ? 'rgba(255,90,70,0.65)' : 'rgba(255,217,77,0.55)', 2, [10, 8]);
+  // Scan pulse.
+  if (state.scanPulse > 0) {
+    const r = (1 - state.scanPulse) * CFG.scanRadius;
+    groundCircle(ctx, cam, ship.x, ship.z, r,
+      `rgba(120,180,255,${(state.scanPulse * 0.8).toFixed(2)})`, 2, null);
   }
-
-  // The canopy: a lit cyan dot on the nose.
-  const canopy = projected[1];
-  ctx.fillStyle = "#38bdf8";
-  ctx.beginPath();
-  ctx.arc(canopy.x, canopy.y, Math.max(2, 3.4 * canopy.s), 0, Math.PI * 2);
-  ctx.fill();
-
-  // Low-fuel warning halo, so a dry tank is visible before it is felt.
-  if (ship.fuel < 20) {
-    const pulse = 0.25 + 0.2 * Math.sin(time * 5);
-    ctx.strokeStyle = `rgba(239, 68, 68, ${pulse})`;
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.arc(shipScreen.x, shipScreen.y, 30, 0, Math.PI * 2);
-    ctx.stroke();
+  // Thrust particles.
+  for (const pt of view.particles) {
+    const p = project(cam, pt.x, 0, pt.z);
+    if (!p) continue;
+    ctx.fillStyle = `rgba(255,180,90,${pt.life.toFixed(2)})`;
+    ctx.fillRect(p.x, p.y, 3, 3);
   }
-}
-
-// The survey readout, floating over the world being surveyed.
-function drawSurveyLabel(ctx, ship, scan, basis, c) {
-  if (!scan.surveyTarget) return;
-  const t = scan.surveyTarget;
-  const p = project({ x: t.x, y: 0, z: t.y }, basis, c);
-  if (!p) return;
-  const screenR = Math.max(1.5, t.radius * p.s);
-  const progress = Math.min(1, scan.surveyProgress / 2.2);
-  ctx.font = "600 12px system-ui, sans-serif";
-  ctx.textAlign = "center";
-  ctx.fillStyle = "rgba(110, 231, 183, 0.95)";
-  ctx.fillText(`SURVEYING ${t.name.toUpperCase()} ${Math.floor(progress * 100)}%`,
-    p.x, p.y - screenR - 34);
-}
-
-// A soft hint at the world's edge when the camera is pinned to it.
-function drawEdgeHint(ctx, c) {
-  if (c.px <= 0 || c.pz <= 0 || c.px >= WORLD_WIDTH || c.pz >= WORLD_HEIGHT) {
-    ctx.fillStyle = "rgba(148, 163, 184, 0.55)";
-    ctx.font = "600 12px system-ui, sans-serif";
-    ctx.textAlign = "center";
-    ctx.fillText("— EDGE OF THE CHARTED REACH —", VIEW_WIDTH / 2, 76);
-  }
-}
-
-// Hex colour helpers: lighten toward white, darken toward black, scale a
-// colour by a shade factor, and turn a hex into an rgba string.
-function lighten(hex, amount) {
-  return shade(hex, amount);
-}
-function darken(hex, amount) {
-  return shade(hex, -amount);
-}
-function shade(hex, amount) {
-  const n = parseInt(hex.slice(1), 16);
-  let r = (n >> 16) & 255;
-  let g = (n >> 8) & 255;
-  let b = n & 255;
-  if (amount >= 0) {
-    r += (255 - r) * amount;
-    g += (255 - g) * amount;
-    b += (255 - b) * amount;
-  } else {
-    r *= 1 + amount;
-    g *= 1 + amount;
-    b *= 1 + amount;
-  }
-  const to = (v) => Math.round(Math.max(0, Math.min(255, v))).toString(16).padStart(2, "0");
-  return `#${to(r)}${to(g)}${to(b)}`;
-}
-function shadeHex(hex, factor) {
-  const n = parseInt(hex.slice(1), 16);
-  const r = Math.round(((n >> 16) & 255) * factor);
-  const g = Math.round(((n >> 8) & 255) * factor);
-  const b = Math.round((n & 255) * factor);
-  const to = (v) => Math.max(0, Math.min(255, v)).toString(16).padStart(2, "0");
-  return `#${to(r)}${to(g)}${to(b)}`;
-}
-function hexA(hex, alpha) {
-  const n = parseInt(hex.slice(1), 16);
-  return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${alpha})`;
+  drawShip(ctx, cam, ship, t);
 }

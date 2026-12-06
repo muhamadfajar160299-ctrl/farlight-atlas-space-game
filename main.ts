@@ -1,26 +1,41 @@
-// main.ts — the entrypoint: hand the game in. It copies game/ and
-// screenshots/ from this repository into the output directory and writes
-// dossier.json with buildDossier from the kit's vendor copy. It only ever
-// creates the output directory; it never deletes anything, and every path
-// is derived from this file's own location, so it runs the same from any
-// working directory.
+// The Farlight Atlas v2 — entrypoint: copies game/ and screenshots/ from
+// this repository to the output directory. Node 22, standard library only.
+// Paths come from this file's own location; the output directory is only
+// created, never deleted.
+import { cpSync, existsSync, mkdirSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-import { cp, mkdir, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { buildDossier } from "./vendor/makefun-game.ts";
+// main.ts sits at the repository root, so its own directory IS the repo.
+const repoDir = dirname(fileURLToPath(import.meta.url));
+const outDir = process.env.MAKEFUN_OUTPUT_DIR || '/output';
 
-const here = dirname(fileURLToPath(import.meta.url));
-const outDir = process.env.MAKEFUN_OUTPUT_DIR ?? "/output";
-const gameDir = join(here, "game");
-const shotsDir = join(here, "screenshots");
+function copyTree(src, dest) {
+  mkdirSync(dest, { recursive: true });
+  cpSync(src, dest, { recursive: true });
+}
 
-await mkdir(outDir, { recursive: true });
-await cp(gameDir, join(outDir, "game"), { recursive: true });
-await cp(shotsDir, join(outDir, "screenshots"), { recursive: true });
+// The dossier is byte for byte what the kit's library writes from the
+// handed-in game/ and screenshots/, under the bounty gate's caps.
+import { writeFileSync } from 'node:fs';
+import { buildDossier } from './vendor/makefun-game.ts';
 
-// buildDossier reads game/ and screenshots/ from the repository root and
-// returns the dossier bytes; the text cap is the one the rules name,
-// 163,840 UTF-8 bytes of source text.
-const dossier = await buildDossier(here, { text_max_bytes: 163840 });
-await writeFile(join(outDir, "dossier.json"), dossier);
+const caps = {
+  text_max_bytes: 163840,
+  screenshots: { max: 4, max_bytes: 262144 },
+  game_max_files: 993,
+  game_max_bytes: 50331648,
+};
+
+function main() {
+  mkdirSync(outDir, { recursive: true });
+  copyTree(join(repoDir, 'game'), join(outDir, 'game'));
+  copyTree(join(repoDir, 'screenshots'), join(outDir, 'screenshots'));
+  const dossier = buildDossier(outDir, caps);
+  writeFileSync(join(outDir, 'dossier.json'), dossier);
+  if (!existsSync(join(outDir, 'dossier.json'))) {
+    throw new Error('dossier.json was not written');
+  }
+}
+
+main();

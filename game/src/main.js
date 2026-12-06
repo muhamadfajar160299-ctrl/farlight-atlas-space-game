@@ -1,218 +1,230 @@
-// main.js — the game loop and the state machine: title, playing, won and
-// lost. It owns the clock, the salvage and data totals, the HUD text and
-// the wiring between input, physics, scan and render. Nothing drawn here:
-// rendering lives in render.js, the chart in minimap.js.
+// Farlight Atlas v2 — the game itself: state, the loop, screens, demo
+// presets for screenshots, and the debug hook the playtest reads.
+import { CFG, DATA_TARGET } from './config.js';
+import { buildWorlds, surveyPercent, allCharted } from './world.js';
+import { createShip, stepShip, shipSpeed, fuelFor } from './ship.js';
+import { surveyTarget, stepSurvey, scan, stepHazards, costFor } from './survey.js';
+import { makeCamera, updateCamera, renderFrame, project } from './render.js';
+import { bindHud, logAdd, showBanner, updateHud, showEnd, showTitle } from './hud.js';
+import { createAudio } from './audio.js';
+import { createInput, bindInput } from './input.js';
 
-import { MISSION_SECONDS, VIEW_WIDTH, VIEW_HEIGHT, SURVEY_SECONDS } from "./config.js";
-import { buildWorld, unchartedSites } from "./world.js";
-import { makeShip, stepShip, shipSpeed } from "./ship.js";
-import { makeScanState, fireScan, stepScan, applyDiscovery } from "./scan.js";
-import { makeLog, recentLog, formatClock } from "./log.js";
-import { makeAudio, playScan, playDiscovery, playWarning, playClick, toggleMute } from "./audio.js";
-import { makeInput, attachInput, readKeys } from "./input.js";
-import { makeStarfield, makeParticles, spawnThrust, stepParticles, render, screenToWorld } from "./render.js";
-import { drawMinimap } from "./minimap.js";
-import { applyShotPreset } from "./demo.js";
+function createState() {
+  const w = buildWorlds();
+  const state = {
+    ...w,
+    data: 0,
+    salvage: 0,
+    timeLeft: CFG.solSeconds,
+    elapsed: 0,
+    logLines: [],
+    logDirty: false,
+    bannerShown: null,
+    scanCooldown: 0,
+    scanPulse: 0,
+    mawWarned: false,
+    docked: false,
+    mawActive: false,
+    phase: 'title',
+    outcome: null,
+  };
+  state.log = (text) => logAdd(state, text);
+  state.banner = (text, kind) => showBanner(state, text, kind);
+  return state;
+}
 
-const canvas = document.getElementById("game");
-const ctx = canvas.getContext("2d");
-const miniCanvas = document.getElementById("minimap");
-const miniCtx = miniCanvas.getContext("2d");
+const params = new URLSearchParams(window.location.search);
+const DEMO = params.get('demo') || null; // cover | howto | maw | atlas
+const FROZEN = DEMO !== null && DEMO !== 'howto';
 
-const state = {
-  phase: "title", // title | playing | won | lost
-  world: buildWorld(),
-  ship: null,
-  scan: makeScanState(),
-  log: makeLog(),
-  audio: makeAudio(),
-  input: makeInput(),
-  starfield: makeStarfield(),
-  particles: makeParticles(),
-  timeLeft: MISSION_SECONDS,
-  salvage: 0,
-  data: 0,
-  time: 0,
-  demoShot: null,
-  endReason: "",
-};
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const ui = bindHud();
+const audio = createAudio();
+const input = createInput();
+const state = createState();
+const ship = createShip();
+const cam = makeCamera();
+const particles = [];
+let lastT = 0;
+let warnAt = 0;
 
-state.ship = makeShip(420, 620);
-state.log.timeLeft = MISSION_SECONDS;
+function setCourse(point, place) {
+  if (state.phase !== 'playing') return;
+  // Route to the near edge of the place, not its core: for a world that is
+  // the survey ring, for the gate the refuel apron — the autopilot stops
+  // where the work happens instead of inside the planet.
+  let tx = point.x, tz = point.z;
+  if (place && place.radius) {
+    const dx = place.x - ship.x, dz = place.z - ship.z;
+    const d = Math.hypot(dx, dz) || 1;
+    const stand = place.radius + 45;
+    tx = place.x - (dx / d) * stand;
+    tz = place.z - (dz / d) * stand;
+  }
+  ship.course = { x: tx, z: tz, label: place ? place.name : 'COURSE', place: place || null };
+  if (place) {
+    const c = costFor(ship, place);
+    state.log(`Course set: ${place.name} — ${c.distance} u, ~${c.fuel} fuel`);
+  } else {
+    state.log(`Course set — ${Math.round(Math.hypot(point.x - ship.x, point.z - ship.z))} u`);
+  }
+}
 
-attachInput(state.input, canvas, (px, py) => {
-  // A click is a ray into the 3D scene: it meets the chart plane at the
-  // course point, or nowhere when the player clicks sky.
-  const scale = canvas.width / canvas.getBoundingClientRect().width;
-  return screenToWorld(px * scale, py * scale, state.ship);
-});
+function doScan() {
+  if (state.phase !== 'playing') return;
+  const r = scan(state, ship);
+  if (r === 'found') audio.chime();
+  else if (r === 'empty') audio.scanPing();
+  else if (r === 'nofuel') state.log('Not enough fuel to scan');
+}
+
+function endGame(outcome) {
+  if (state.phase === 'done') return;
+  state.phase = 'done';
+  state.outcome = outcome;
+  audio.setThrust(false);
+  if (outcome === 'complete') {
+    state.log('ATLAS COMPLETE — the Reach is charted');
+    audio.chime();
+  } else {
+    state.log(`Sol over — atlas ${surveyPercent(state)}% charted`);
+  }
+  showEnd(ui, state, outcome);
+}
 
 function startGame() {
-  state.phase = "playing";
-  state.timeLeft = MISSION_SECONDS;
-  state.salvage = 0;
-  state.data = 0;
-  state.world = buildWorld();
-  state.ship = makeShip(420, 620);
-  state.scan = makeScanState();
-  state.log = makeLog();
-  state.log.timeLeft = MISSION_SECONDS;
-  state.log.add("Wren away from Meridian Gate. The Reach is yours — chart it before the sol ends.", "info");
-  state.log.add("Tip: hold a planet's orbit ring to survey it. Press E to scan for hidden caches.", "info");
-  showScreen(null);
-  playClick(state.audio);
+  if (state.phase !== 'title') return;
+  state.phase = 'playing';
+  audio.ensure();
+  ui.titleScreen.classList.remove('show');
+  state.log('Sol started — chart the Reach. Fuel is your route budget.');
+  state.banner('Chart 9 worlds + the hidden cache — 1 sol, 360 seconds', 'info');
 }
 
-function endGame(won, reason) {
-  state.phase = won ? "won" : "lost";
-  state.endReason = reason;
-  showScreen(state.phase);
-}
-
-function showScreen(which) {
-  for (const id of ["title-screen", "won-screen", "lost-screen"]) {
-    document.getElementById(id).classList.toggle("hidden", id !== `${which}-screen`);
+// Staged states for the four screenshots. Frozen: the loop renders but
+// does not advance time or physics, so the moment stays put.
+function applyDemo() {
+  if (!DEMO) return;
+  if (DEMO === 'howto') {
+    showTitle(ui);
+    return;
   }
-  if (which === "won") {
-    document.getElementById("won-stats").textContent =
-      `Survey ${surveyPercent()}% — ${state.data} data — ${state.salvage} salvage — ${formatClock(state.timeLeft)} to spare.`;
+  state.phase = 'playing';
+  ui.titleScreen.classList.remove('show');
+  if (DEMO === 'cover') {
+    cam.zoom = 1.55;
+    const choir = state.worlds.find((w) => w.id === 'choir');
+    // A dense moment: surveying the ringed giant while a cache was just
+    // found and the Maw looms in the distance.
+    const rust = state.worlds.find((w) => w.id === 'rusthollow');
+    rust.charted = true;
+    state.data += rust.data;
+    state.salvage += rust.salvage;
+    state.cache.revealed = true;
+    ship.x = choir.x - 190;
+    ship.z = choir.z - 60;
+    ship.vx = 12; ship.vz = -8;
+    ship.fuel = 63;
+    state.timeLeft = 252;
+    choir.survey = 0.8;
+    state.log('Sol started — chart the Reach. Fuel is your route budget.');
+    state.log('Rusthollow CHARTED — +18 data, +40 salvage');
+    state.log('DISCOVERY — Rusthollow points to Fuel Cache Alpha');
+    state.log('Course set: Choir of Ice — 199 u, ~14 fuel');
+    state.bannerShown = { text: 'DISCOVERY — Rusthollow points to Fuel Cache Alpha', kind: 'discovery', until: 1e9 };
+    state.elapsed = 0;
+    ship.course = { x: -950, z: 350, label: 'CHOIR OF ICE', place: choir };
+  } else if (DEMO === 'maw') {
+    ship.x = 0;
+    ship.z = -880;
+    ship.vx = 0; ship.vz = 190;
+    ship.heading = Math.PI;
+    ship.thrusting = true;
+    ship.fuel = 41;
+    state.timeLeft = 185;
+    state.mawActive = true;
+    state.log('Sol started — chart the Reach. Fuel is your route budget.');
+    state.log('WARNING — The Maw is drinking your fuel');
+    state.bannerShown = { text: 'WARNING — The Maw is drinking your fuel', kind: 'warn', until: 1e9 };
+    state.elapsed = 0;
+  } else if (DEMO === 'atlas') {
+    for (const p of [...state.worlds, state.cache]) {
+      p.revealed = true;
+      p.charted = true;
+      p.survey = 1;
+    }
+    state.data = DATA_TARGET;
+    state.salvage = 390;
+    state.timeLeft = 83;
+    state.elapsed = 0;
+    state.log('Sol started — chart the Reach. Fuel is your route budget.');
+    state.log("Haven's Echo CHARTED — +18 data, +40 salvage");
+    endGame('complete');
   }
-  if (which === "lost") {
-    document.getElementById("lost-reason").textContent = state.endReason;
-    document.getElementById("lost-stats").textContent =
-      `Survey ${surveyPercent()}% — ${state.data} data — ${state.salvage} salvage.`;
-  }
 }
 
-function surveyPercent() {
-  return Math.min(100, Math.round((state.data / state.world.totalData) * 100));
-}
+function frame(now) {
+  const dt = Math.min(0.05, (now - lastT) / 1000 || 0.016);
+  lastT = now;
+  const t = now / 1000;
+  state.elapsed += dt;
 
-function updateHud() {
-  const fuel = state.ship.fuel;
-  document.getElementById("fuel-fill").style.width = `${fuel}%`;
-  document.getElementById("fuel-fill").className = fuel < 20 ? "fill low" : "fill";
-  document.getElementById("fuel-text").textContent = `${Math.floor(fuel)} / 100`;
-  document.getElementById("time-text").textContent = formatClock(state.timeLeft);
-  document.getElementById("time-text").className = state.timeLeft < 60 ? "danger" : "";
-  document.getElementById("salvage-text").textContent = `${state.salvage} ⬡`;
-  document.getElementById("data-text").textContent = `${state.data} / ${state.world.totalData}`;
-  document.getElementById("survey-text").textContent = `${surveyPercent()}%`;
-  document.getElementById("speed-text").textContent = `${Math.round(shipSpeed(state.ship))} u/s`;
-  const scanBtn = document.getElementById("scan-btn");
-  scanBtn.disabled = state.scan.cooldown > 0 || state.phase !== "playing";
-  scanBtn.textContent = state.scan.cooldown > 0
-    ? `SCAN … ${state.scan.cooldown.toFixed(1)}s`
-    : "SCAN  [E]";
-  const target = state.scan.surveyTarget;
-  document.getElementById("survey-line").textContent = target
-    ? `Surveying ${target.name} — ${Math.floor((state.scan.surveyProgress / SURVEY_SECONDS) * 100)}%`
-    : "Fly inside a planet's dashed orbit ring to survey it.";
-  const logEl = document.getElementById("log");
-  const lines = recentLog(state.log, 7);
-  logEl.innerHTML = lines.map((e) =>
-    `<div class="log-line ${e.kind}"><span class="stamp">${e.stamp}</span> ${escapeHtml(e.text)}</div>`).join("");
-}
-
-function escapeHtml(text) {
-  return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-}
-
-function tick(dt) {
-  state.time += dt;
-  if (state.phase === "playing" && !state.demoShot) {
+  if (state.phase === 'playing' && !FROZEN) {
     state.timeLeft -= dt;
-    state.log.timeLeft = state.timeLeft;
+    state.scanCooldown = Math.max(0, state.scanCooldown - dt);
+    state.scanPulse = Math.max(0, state.scanPulse - dt * 0.8);
+    const spent = stepShip(ship, input.keys, dt);
+    ship.fuel = Math.max(0, ship.fuel - spent);
+    const hz = stepHazards(state, ship, dt);
+    state.mawActive = hz.warned;
+    if (hz.warned && t - warnAt > 1.2) { warnAt = t; audio.warn(); }
+    const res = stepSurvey(state, ship, dt);
+    if (res) audio.chime();
+    // Thrust particles.
+    if (ship.thrusting) {
+      for (let i = 0; i < 2; i++) {
+        particles.push({
+          x: ship.x - Math.sin(ship.thrustDir) * 24 + (Math.random() - 0.5) * 14,
+          z: ship.z + Math.cos(ship.thrustDir) * 24 + (Math.random() - 0.5) * 14,
+          life: 0.7,
+        });
+      }
+    }
+    for (const p of particles) p.life -= dt * 1.4;
+    for (let i = particles.length - 1; i >= 0; i--) {
+      if (particles[i].life <= 0) particles.splice(i, 1);
+    }
+    audio.setThrust(ship.thrusting);
     if (state.timeLeft <= 0) {
       state.timeLeft = 0;
-      endGame(false, "The sol ran out. Meridian Gate recalls the Wren — the Reach keeps its uncharted places.");
+      endGame('time');
+    } else if (allCharted(state)) {
+      endGame('complete');
     }
   }
 
-  if (state.phase === "playing") {
-    const keys = readKeys(state.input);
-    if (state.input.scanPressed) {
-      const result = fireScan(state.scan, state.ship, state.world, state.log);
-      if (result) playScan(state.audio);
-      state.input.scanPressed = false;
-    }
-    if (state.input.clickPoint) {
-      state.ship.waypoint = state.input.clickPoint;
-      state.input.clickPoint = null;
-      playClick(state.audio);
-    }
-    if (!state.demoShot) {
-      stepShip(state.ship, keys, dt);
-      if (state.ship.thrusting) spawnThrust(state.particles, state.ship);
-      const events = stepScan(state.scan, state.ship, state.world, dt, state.log);
-      for (const ev of events) {
-        if (ev.type === "discovered") {
-          const line = applyDiscovery(state.world, ev.site, state);
-          state.log.add(line, "find");
-          playDiscovery(state.audio);
-          if (ev.site.id === "havens-echo") {
-            endGame(true, "");
-          }
-        } else if (ev.type === "maw-warning") {
-          playWarning(state.audio);
-        }
-      }
-      if (state.ship.fuel <= 0 && shipSpeed(state.ship) < 8) {
-        endGame(false, "Out of fuel, adrift between the stars. A rescue tug is on its way — the atlas waits.");
-      }
-    } else {
-      // A screenshot preset holds its frame: keep the scan ring visible.
-      for (const p of state.scan.pings) p.age = Math.min(p.age, 0.55);
-    }
-  }
-
-  state.particles = stepParticles(state.particles, dt);
-  render(ctx, state.starfield, state.world, state.ship, state.scan, state.particles, state.time);
-  drawMinimap(miniCtx, state.world, state.ship, miniCanvas.width, miniCanvas.height);
-  updateHud();
-}
-
-let last = performance.now();
-function frame(now) {
-  const dt = Math.min(0.05, (now - last) / 1000);
-  last = now;
-  tick(dt);
+  updateCamera(cam, ship, dt, !cam.snapped);
+  const target = state.phase === 'playing' ? surveyTarget(state, ship) : null;
+  renderFrame(ctx, { state, ship, cam, t, surveyTarget: target, particles });
+  updateHud(ui, state, ship, input.hover);
   requestAnimationFrame(frame);
 }
 
-// Buttons and keys that work on every screen.
-document.getElementById("launch-btn").addEventListener("click", startGame);
-document.getElementById("scan-btn").addEventListener("click", () => {
-  if (state.phase !== "playing") return;
-  const result = fireScan(state.scan, state.ship, state.world, state.log);
-  if (result) playScan(state.audio);
+bindInput(canvas, cam, state, ship, input, {
+  onCourse: setCourse,
+  onScan: doScan,
+  onAnyInput: () => audio.ensure(),
 });
-document.getElementById("mute-btn").addEventListener("click", (e) => {
-  const muted = toggleMute(state.audio);
-  e.currentTarget.textContent = muted ? "SOUND: OFF" : "SOUND: ON";
-});
-for (const id of ["again-btn", "retry-btn"]) {
-  document.getElementById(id).addEventListener("click", startGame);
-}
-window.addEventListener("keydown", (e) => {
-  if (e.code === "Enter" && state.phase === "title") startGame();
-  if (e.code === "KeyR" && (state.phase === "won" || state.phase === "lost")) startGame();
-});
+ui.startBtn.addEventListener('click', startGame);
+ui.againBtn.addEventListener('click', () => window.location.reload());
 
-// A screenshot preset (?shot=peak etc.) sets up a real game state and
-// freezes the clock so the frame holds still for the shot.
-const params = new URLSearchParams(window.location.search);
-const shot = params.get("shot");
-if (shot) {
-  state.demoShot = shot;
-  applyShotPreset(state, shot);
-  state.log.timeLeft = state.timeLeft;
-  // The title screen is visible in the raw HTML: a preset that starts
-  // mid-game must hide it (or show the end screen) itself.
-  if (state.phase === "playing") showScreen(null);
-  if (state.phase === "won") showScreen("won");
-  if (state.phase === "lost") showScreen("lost");
-}
-
-updateHud();
+applyDemo();
+if (!DEMO) showTitle(ui);
 requestAnimationFrame(frame);
+
+// Debug hook for the playtest: state, ship, a projector, nothing else.
+window.ATLAS = {
+  state, ship, version: 2,
+  project: (x, z) => project(cam, x, 0, z),
+};

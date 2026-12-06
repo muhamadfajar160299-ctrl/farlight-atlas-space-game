@@ -3,66 +3,86 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>The Farlight Atlas — a space exploration game</title>
+<title>The Farlight Atlas — chart the Reach in one sol</title>
 <link rel="stylesheet" href="src/style.css">
 </head>
 <body>
-<div id="stage">
+<div id="app">
   <canvas id="game" width="1280" height="800"></canvas>
 
   <div id="hud-top">
-    <span class="title">THE FARLIGHT ATLAS</span>
-    <span class="gauge">FUEL <span class="bar"><span id="fuel-fill" class="fill" style="width:100%"></span></span><span id="fuel-text">100 / 100</span></span>
-    <span class="gauge readout">TIME <b id="time-text">T-06:00</b></span>
-    <span class="gauge readout">SALVAGE <b id="salvage-text">0 ⬡</b></span>
-    <span class="gauge readout">DATA <b id="data-text">0 / 0</b></span>
-    <span class="gauge readout">SURVEY <b id="survey-text">0%</b></span>
-    <span class="gauge readout">SPEED <b id="speed-text">0 u/s</b></span>
+    <div class="cell wide"><label>FUEL</label><div id="fuel-wrap"><div id="fuel-bar"></div></div></div>
+    <div class="cell"><label>FUEL</label><b id="fuel-num">100 / 100</b></div>
+    <div class="cell"><label>TIME</label><b id="time-num">T-06:00</b></div>
+    <div class="cell"><label>SALVAGE</label><b id="salvage-num">0</b></div>
+    <div class="cell"><label>DATA</label><b id="data-num">0 / 174</b></div>
+    <div class="cell"><label>SURVEY</label><b id="survey-num">0%</b></div>
+    <div class="cell"><label>SPEED</label><b id="speed-num">0 u/s</b></div>
+    <div class="title-mini">THE FARLIGHT ATLAS</div>
   </div>
-  <div id="survey-line">Fly inside a planet's dashed orbit ring to survey it.</div>
 
-  <div id="hint">WASD / arrows — thrust<br>Click starfield — set course<br>E — scan for hidden caches<br>Space — brake<br>Dock at Meridian Gate to refuel</div>
+  <div id="panel-right">
+    <h3>ROUTE</h3>
+    <div class="row"><span>Range on this fuel</span><b id="range-num">1400 u</b></div>
+    <div id="cost-line">Fuel is your route budget — the gold ring shows how far it reaches.</div>
+    <div class="keys">
+      <b>WASD / arrows</b> thrust &nbsp;·&nbsp; <b>Click</b> set course<br>
+      <b>E</b> scan &nbsp;·&nbsp; <b>Space</b> brake
+    </div>
+  </div>
+
+  <div id="banner"></div>
 
   <div id="log-panel">
-    <h2>SHIP'S LOG — SS WREN</h2>
-    <div id="log"></div>
+    <h3>SHIP'S LOG</h3>
+    <div id="log-list"></div>
   </div>
 
-  <canvas id="minimap" width="220" height="145"></canvas>
-
-  <div id="controls">
-    <button id="scan-btn" type="button">SCAN&nbsp;&nbsp;[E]</button>
-    <button id="mute-btn" type="button">SOUND: ON</button>
+  <div id="map-panel">
+    <h3>CHART</h3>
+    <canvas id="minimap" width="200" height="200"></canvas>
   </div>
 
   <div id="title-screen" class="screen">
-    <h1>THE FARLIGHT ATLAS</h1>
-    <h2>CHART THE VERIDIA REACH</h2>
-    <p>You fly the survey skiff <b>Wren</b>, one sol to chart nine worlds and
-    whatever hides between them. Fuel is finite and the clock is running:
-    every burn is a decision, every drift is free. Scan the dark for fuel
-    caches, hold a planet's orbit ring to survey it, and follow what your
-    discoveries point at — the far ring pays for the trip out.</p>
-    <p class="keys"><b>WASD / arrows</b> thrust &nbsp;·&nbsp; <b>click</b> set course &nbsp;·&nbsp;
-    <b>E</b> scan &nbsp;·&nbsp; <b>Space</b> brake &nbsp;·&nbsp; <b>R</b> restart</p>
-    <button id="launch-btn" type="button">LAUNCH THE WREN</button>
+    <div class="card">
+      <h1>THE FARLIGHT ATLAS</h1>
+      <h2>CHART THE REACH IN ONE SOL</h2>
+      <p class="story">You are Wren, pilot of the survey skiff, alone in Veridia Reach with
+        one sol of light — 360 seconds — to chart nine worlds and the hidden cache
+        they guard. Every flight spends fuel. Every discovery changes the route.</p>
+      <ol>
+        <li><b>Fly</b> with WASD or the arrow keys, or <b>click the starfield</b> to set a
+          course — the autopilot flies there, brakes, and stops at the waypoint.</li>
+        <li><b>Survey</b> a world by holding inside its dashed orbit ring for a few
+          seconds. A finished survey charts the world: +18 data, +40 salvage.</li>
+        <li><b>Follow discoveries:</b> some worlds point to places no chart shows —
+          a fuel cache, a whispering world, an echo of home.</li>
+        <li><b>Finish the atlas:</b> chart all nine worlds and the hidden cache
+          for the full atlas — 174 data.</li>
+        <li><b>Fuel is your route budget.</b> The gold ring shows how far this fuel
+          reaches; hovering a world shows what the flight there costs. Refuel only
+          at Meridian Gate — and never drift close to <b>The Maw</b>: it drinks fuel.</li>
+      </ol>
+      <div class="cols">
+        <div><h4>CONTROLS</h4>
+          <b>WASD / arrows</b> thrust<br><b>Click</b> set course (autopilot)<br>
+          <b>E</b> scan — finds hidden places (3 fuel)<br><b>Space</b> brake</div>
+        <div><h4>THE REACH</h4>
+          9 worlds · 1 hidden cache · 1 gate<br>174 data to complete the atlas<br>
+          The Maw: 4 fuel a second, up close<br>Meridian Gate: +22 fuel a second</div>
+      </div>
+      <button id="start-btn" class="big-btn">LAUNCH THE WREN</button>
+      <div class="fine">A complete game in one round. No installs, no network — just words and stars.</div>
+    </div>
   </div>
 
-  <div id="won-screen" class="screen hidden">
-    <h1>ATLAS COMPLETE</h1>
-    <h2>EVERY PLACE IN THE REACH, CHARTED</h2>
-    <p>Haven's Echo turns green below you, and the atlas closes with your
-    name on its first page. Meridian Gate is already singing about it.</p>
-    <p class="stats" id="won-stats"></p>
-    <button id="again-btn" type="button">FLY AGAIN&nbsp;&nbsp;[R]</button>
-  </div>
-
-  <div id="lost-screen" class="screen hidden">
-    <h1>THE REACH KEEPS ITS SECRETS</h1>
-    <h2>MISSION ENDED</h2>
-    <p class="reason" id="lost-reason"></p>
-    <p class="stats" id="lost-stats"></p>
-    <button id="retry-btn" type="button">FLY AGAIN&nbsp;&nbsp;[R]</button>
+  <div id="end-screen" class="screen">
+    <div class="card">
+      <h1 id="end-title">ATLAS COMPLETE</h1>
+      <div id="end-stats"></div>
+      <div id="end-atlas"></div>
+      <button id="again-btn" class="big-btn">FLY AGAIN</button>
+    </div>
   </div>
 </div>
 <script type="module" src="src/main.js"></script>

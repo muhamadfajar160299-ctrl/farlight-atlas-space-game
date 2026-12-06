@@ -1,110 +1,127 @@
-// ship.js — the survey skiff Wren: thrust, drift and braking. Physics is
-// deliberately simple and visible: thrust accelerates, drag never fully
-// stops you, so every burn is a decision and every coast is free.
+// Farlight Atlas v2 — the survey skiff Wren: thrust, drift, autopilot and
+// brakes. Movement lives on the x/z plane; the ship's heading follows its
+// velocity so the camera and the model agree.
+import { CFG } from './config.js';
 
-import { SHIP, WORLD_WIDTH, WORLD_HEIGHT } from "./config.js";
-
-export function makeShip(x, y) {
+export function createShip() {
   return {
-    x, y,
-    vx: 0, vy: 0,
-    // Facing angle in radians, for the drawn silhouette.
-    angle: -Math.PI / 2,
-    fuel: SHIP.startFuel,
-    // True while any thrust key is held this frame (for the flame).
+    x: 0, z: 170,          // start just south of Meridian Gate
+    vx: 0, vz: 0,
+    heading: Math.PI,      // facing north (-z)
+    fuel: CFG.fuelMax,
+    course: null,          // { x, z, label } or null
+    braking: false,
     thrusting: false,
-    // Waypoint set by a mouse click; the autopilot burns gently toward it.
-    waypoint: null,
+    thrustDir: 0,          // heading of the current thrust, for the flame
   };
 }
 
-// One physics step. keys is {up, down, left, right, brake}.
-// Returns the fuel burned this step, so the caller can log a dry tank.
+// One physics step. `keys` holds the held thrust keys (w/a/s/d or arrows)
+// as unit vectors already resolved to world directions. `dt` in seconds.
+// Returns the fuel spent this step.
 export function stepShip(ship, keys, dt) {
+  let spent = 0;
   let ax = 0;
-  let ay = 0;
-  if (keys.up) ay -= 1;
-  if (keys.down) ay += 1;
-  if (keys.left) ax -= 1;
-  if (keys.right) ax += 1;
+  let az = 0;
+  const hasFuel = ship.fuel > 0;
 
-  // A mouse waypoint steers on its own, so the player can plot a route
-  // and watch the drift do the work. The autopilot also brakes: it used
-  // to arrive at full speed and blow straight through the orbit ring it
-  // was meant to survey, so a waypoint only counts as reached once the
-  // skiff has actually slowed down on top of it.
-  let autoBrake = false;
-  if (ship.waypoint && ax === 0 && ay === 0) {
-    const dx = ship.waypoint.x - ship.x;
-    const dy = ship.waypoint.y - ship.y;
-    const dist = Math.hypot(dx, dy);
-    const speed = Math.hypot(ship.vx, ship.vy);
-    if (dist < 30 && speed < 40) {
-      ship.waypoint = null;
-    } else if (dist > 1) {
-      // Approach speed limit: the closer the waypoint, the slower the
-      // skiff is allowed to be. Faster than that, brake instead of
-      // thrusting, so it arrives and holds still instead of overshooting.
-      const targetSpeed = Math.min(SHIP.maxSpeed, dist);
-      if (speed > targetSpeed) {
-        autoBrake = true;
-      } else {
-        ax = dx / dist;
-        ay = dy / dist;
-      }
-    } else {
-      autoBrake = true;
-    }
-  }
+  // Manual thrust: WASD / arrows push in world directions (W = north).
+  if (keys.w) { az -= 1; }
+  if (keys.s) { az += 1; }
+  if (keys.a) { ax -= 1; }
+  if (keys.d) { ax += 1; }
+  const manual = (ax !== 0 || az !== 0) && hasFuel;
 
-  const mag = Math.hypot(ax, ay);
-  ship.thrusting = false;
-  let burned = 0;
-  if (mag > 0 && ship.fuel > 0) {
-    ax /= mag;
-    ay /= mag;
-    ship.vx += ax * SHIP.thrust * dt;
-    ship.vy += ay * SHIP.thrust * dt;
-    ship.angle = Math.atan2(ay, ax);
+  if (manual) {
+    // A fresh manual input cancels the autopilot's course.
+    ship.course = null;
+    const len = Math.hypot(ax, az);
+    ax /= len;
+    az /= len;
+    ship.vx += ax * CFG.thrustAccel * dt;
+    ship.vz += az * CFG.thrustAccel * dt;
     ship.thrusting = true;
-    burned = SHIP.thrustFuelPerSecond * dt;
-    ship.fuel = Math.max(0, ship.fuel - burned);
-  }
-
-  if ((keys.brake || autoBrake) && ship.fuel > 0) {
-    const speed = Math.hypot(ship.vx, ship.vy);
-    if (speed > 5) {
-      const cut = Math.min(speed, 320 * dt);
-      ship.vx -= (ship.vx / speed) * cut;
-      ship.vy -= (ship.vy / speed) * cut;
-      burned += SHIP.brakeFuel * dt;
-      ship.fuel = Math.max(0, ship.fuel - SHIP.brakeFuel * dt);
+    ship.thrustDir = Math.atan2(ax, -az);
+    spent += CFG.thrustCost * dt;
+  } else if (ship.course && hasFuel) {
+    // Autopilot: fly at the target, braking on approach so the ship
+    // actually stops at the waypoint instead of sailing through it.
+    const dx = ship.course.x - ship.x;
+    const dz = ship.course.z - ship.z;
+    const d = Math.hypot(dx, dz);
+    const speed = Math.hypot(ship.vx, ship.vz);
+    const want = Math.min(CFG.maxSpeed, d * 0.9 + 30);
+    if (d < 30 && speed < 40) {
+      // Arrived: clear the waypoint and let the ship settle.
+      ship.course = null;
+      ship.vx *= Math.max(0, 1 - 6 * dt);
+      ship.vz *= Math.max(0, 1 - 6 * dt);
+      ship.thrusting = false;
+    } else if (speed > want) {
+      // Too fast for the distance left: brake, at the same cost as Space.
+      brake(ship, dt);
+      spent += CFG.brakeCost * dt;
+      ship.thrusting = false;
+    } else if (d > 1) {
+      ship.vx += (dx / d) * CFG.thrustAccel * dt;
+      ship.vz += (dz / d) * CFG.thrustAccel * dt;
+      ship.thrusting = true;
+      ship.thrustDir = Math.atan2(dx, -dz);
+      spent += CFG.thrustCost * dt;
+    } else {
+      ship.thrusting = false;
     }
+  } else {
+    ship.thrusting = false;
   }
 
-  // Drag: exponential decay, so drift fades slowly and stays visible.
-  const dragFactor = Math.exp(-SHIP.drag * dt);
-  ship.vx *= dragFactor;
-  ship.vy *= dragFactor;
+  // Space bar: hard brake.
+  if (keys.brake) {
+    brake(ship, dt);
+    spent += CFG.brakeCost * dt;
+  }
 
-  const speed = Math.hypot(ship.vx, ship.vy);
-  if (speed > SHIP.maxSpeed) {
-    ship.vx = (ship.vx / speed) * SHIP.maxSpeed;
-    ship.vy = (ship.vy / speed) * SHIP.maxSpeed;
+  // Gentle drift decay so the ship never slides forever.
+  const damp = Math.exp(-0.1 * dt);
+  ship.vx *= damp;
+  ship.vz *= damp;
+
+  // Top speed clamp.
+  const speed = Math.hypot(ship.vx, ship.vz);
+  if (speed > CFG.maxSpeed) {
+    ship.vx = (ship.vx / speed) * CFG.maxSpeed;
+    ship.vz = (ship.vz / speed) * CFG.maxSpeed;
   }
 
   ship.x += ship.vx * dt;
-  ship.y += ship.vy * dt;
+  ship.z += ship.vz * dt;
 
-  // The Reach has an edge: bounce softly instead of letting the ship out.
-  if (ship.x < 40) { ship.x = 40; ship.vx = Math.abs(ship.vx) * 0.5; }
-  if (ship.x > WORLD_WIDTH - 40) { ship.x = WORLD_WIDTH - 40; ship.vx = -Math.abs(ship.vx) * 0.5; }
-  if (ship.y < 40) { ship.y = 40; ship.vy = Math.abs(ship.vy) * 0.5; }
-  if (ship.y > WORLD_HEIGHT - 40) { ship.y = WORLD_HEIGHT - 40; ship.vy = -Math.abs(ship.vy) * 0.5; }
+  // Heading follows motion; a still ship keeps its last heading.
+  if (speed > 8) ship.heading = Math.atan2(ship.vx, -ship.vz);
 
-  return burned;
+  ship.braking = keys.brake || (ship.course !== null && speed > 0 && !ship.thrusting);
+  return spent;
+}
+
+// Strong deceleration along the velocity, without reversing the ship.
+export function brake(ship, dt) {
+  const speed = Math.hypot(ship.vx, ship.vz);
+  if (speed < 1) return;
+  const cut = Math.min(speed, 320 * dt);
+  ship.vx -= (ship.vx / speed) * cut;
+  ship.vz -= (ship.vz / speed) * cut;
 }
 
 export function shipSpeed(ship) {
-  return Math.hypot(ship.vx, ship.vy);
+  return Math.hypot(ship.vx, ship.vz);
+}
+
+// How far this fuel reaches, in world units. The gold ring shows it.
+export function rangeRadius(fuel) {
+  return fuel * CFG.rangePerFuel;
+}
+
+// Fuel a straight flight of `distance` units would take, roughly.
+export function fuelFor(distance) {
+  return distance / CFG.rangePerFuel;
 }

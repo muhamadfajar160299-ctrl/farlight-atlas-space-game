@@ -1,60 +1,57 @@
-// audio.js — all sound is synthesized with the Web Audio API: short
-// oscillator blips, no audio files, nothing fetched. Audio starts only
-// after the player's first gesture, as browsers require.
-
-export function makeAudio() {
-  return { ctx: null, muted: false };
-}
-
-function ensure(audio) {
-  if (!audio.ctx) {
-    const Ctor = window.AudioContext || window.webkitAudioContext;
-    if (!Ctor) return null;
-    audio.ctx = new Ctor();
-  }
-  if (audio.ctx.state === "suspended") audio.ctx.resume();
-  return audio.ctx;
-}
-
-// One blip: a sine tone that slides from freq to freq * slide over ms.
-function blip(audio, freq, ms, slide, gainValue) {
-  if (audio.muted) return;
-  const ctx = ensure(audio);
-  if (!ctx) return;
-  const now = ctx.currentTime;
-  const osc = ctx.createOscillator();
-  const gain = ctx.createGain();
-  osc.type = "sine";
-  osc.frequency.setValueAtTime(freq, now);
-  osc.frequency.exponentialRampToValueAtTime(Math.max(30, freq * slide), now + ms / 1000);
-  gain.gain.setValueAtTime(gainValue, now);
-  gain.gain.exponentialRampToValueAtTime(0.0001, now + ms / 1000);
-  osc.connect(gain);
-  gain.connect(ctx.destination);
-  osc.start(now);
-  osc.stop(now + ms / 1000 + 0.02);
-}
-
-export function playScan(audio) {
-  blip(audio, 880, 320, 0.5, 0.12);
-}
-
-export function playDiscovery(audio) {
-  blip(audio, 523, 180, 1.0, 0.14);
-  setTimeout(() => blip(audio, 784, 260, 1.0, 0.14), 140);
-  setTimeout(() => blip(audio, 1046, 340, 1.0, 0.1), 300);
-}
-
-export function playWarning(audio) {
-  blip(audio, 220, 240, 0.7, 0.16);
-  setTimeout(() => blip(audio, 220, 240, 0.7, 0.16), 260);
-}
-
-export function playClick(audio) {
-  blip(audio, 660, 70, 1.0, 0.08);
-}
-
-export function toggleMute(audio) {
-  audio.muted = !audio.muted;
-  return audio.muted;
+// Farlight Atlas v2 — small synthesized sounds. Everything is guarded:
+// no AudioContext, no crash, and nothing starts before the first input.
+export function createAudio() {
+  const sys = { ctx: null, thrustGain: null, thrustOsc: null };
+  sys.ensure = () => {
+    if (sys.ctx) return true;
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return false;
+      sys.ctx = new AC();
+      return true;
+    } catch (e) {
+      return false;
+    }
+  };
+  sys.tone = (freq, dur, type, vol, slideTo) => {
+    if (!sys.ensure()) return;
+    try {
+      const t0 = sys.ctx.currentTime;
+      const osc = sys.ctx.createOscillator();
+      const gain = sys.ctx.createGain();
+      osc.type = type || 'sine';
+      osc.frequency.setValueAtTime(freq, t0);
+      if (slideTo) osc.frequency.exponentialRampToValueAtTime(slideTo, t0 + dur);
+      gain.gain.setValueAtTime(vol || 0.08, t0);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+      osc.connect(gain);
+      gain.connect(sys.ctx.destination);
+      osc.start(t0);
+      osc.stop(t0 + dur + 0.02);
+    } catch (e) { /* silent */ }
+  };
+  sys.blip = () => sys.tone(660, 0.09, 'sine', 0.06, 880);
+  sys.chime = () => { sys.tone(523, 0.16, 'sine', 0.09); sys.tone(784, 0.28, 'sine', 0.08); };
+  sys.scanPing = () => sys.tone(440, 0.4, 'sine', 0.07, 220);
+  sys.warn = () => sys.tone(180, 0.25, 'sawtooth', 0.05, 140);
+  sys.setThrust = (on) => {
+    if (!sys.ensure()) return;
+    try {
+      if (on && !sys.thrustOsc) {
+        sys.thrustOsc = sys.ctx.createOscillator();
+        sys.thrustGain = sys.ctx.createGain();
+        sys.thrustOsc.type = 'sawtooth';
+        sys.thrustOsc.frequency.value = 55;
+        sys.thrustGain.gain.value = 0.03;
+        sys.thrustOsc.connect(sys.thrustGain);
+        sys.thrustGain.connect(sys.ctx.destination);
+        sys.thrustOsc.start();
+      } else if (!on && sys.thrustOsc) {
+        sys.thrustOsc.stop();
+        sys.thrustOsc = null;
+        sys.thrustGain = null;
+      }
+    } catch (e) { /* silent */ }
+  };
+  return sys;
 }
