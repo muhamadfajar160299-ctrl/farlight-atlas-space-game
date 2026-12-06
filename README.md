@@ -1,5 +1,6 @@
 # The Farlight Atlas
 
+[![Farlight Atlas](https://make.fun/badge/best-space-exploration-game-20261204-1200.svg)](https://make.fun/c/best-space-exploration-game-20261204-1200)
 [![Rank](https://make.fun/badge/best-space-exploration-game-20261204-1200/muhamadfajar160299-ctrl/farlight-atlas-space-game/rank.svg)](https://make.fun/c/best-space-exploration-game-20261204-1200)
 [![Reward](https://make.fun/badge/best-space-exploration-game-20261204-1200/muhamadfajar160299-ctrl/farlight-atlas-space-game/reward.svg)](https://make.fun/c/best-space-exploration-game-20261204-1200)
 
